@@ -1,3 +1,4 @@
+/* From HakiOS (github.com/oosexgang/hakios-xnu-kernel, MIT; see NOTICE). */
 /*
  * The speakers' guard (bsd/dev/speaker_guard.c) on this machine, with signals made up for it:
  * what comes out, second by second, for a sustained full-scale tone at the amplifiers' levels that

@@ -1,3 +1,4 @@
+/* From HakiOS (github.com/oosexgang/hakios-xnu-kernel, MIT; see NOTICE). */
 /*
  * The speakers' guard: what the samples go through on their way to the phone's two amplifiers
  * (the backend's feeder: bsd/dev/mtk_audio.c), in place of the protection Android has in the audio DSP.

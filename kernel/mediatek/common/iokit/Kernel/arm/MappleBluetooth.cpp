@@ -1,3 +1,4 @@
+/* From HakiOS (github.com/oosexgang/hakios-xnu-kernel, MIT; see NOTICE). */
 /*
  * The Bluetooth controller as iOS looks for it in the registry. MobileBluetooth's BTSessionAttachWithQueue (the way BluetoothManager, Settings'
  * Bluetooth pane, gets to bluetoothd) answers error 9 -- and BluetoothManager.init returns nil, the switch stays grey -- unless

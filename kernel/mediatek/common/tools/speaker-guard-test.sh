@@ -1,4 +1,5 @@
 #!/bin/sh
+# From HakiOS (github.com/oosexgang/hakios-xnu-kernel, MIT; see NOTICE).
 # The speakers' guard (bsd/dev/speaker_guard.c) on this machine: tools/speaker_guard_test.c built against it and run.
 # The kernel's header is all it needs, and an empty sys/ioccom.h beside it (the ioctl numbers are not used).
 set -e

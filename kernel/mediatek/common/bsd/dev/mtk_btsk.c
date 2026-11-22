@@ -1,3 +1,4 @@
+/* From HakiOS (github.com/oosexgang/hakios-xnu-kernel, MIT; see NOTICE). */
 /*
  * The Skywalk channel iOS's bluetoothd reaches the Bluetooth controller by. Its HCI transport is "H4BC": a PF_SYSTEM socket
  * on the kernel control com.apple.uart.sk.bluetooth (bsd/dev/mtk_bt.c), on which it sets a channel specification

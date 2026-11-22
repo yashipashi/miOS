@@ -1,3 +1,4 @@
+/* From HakiOS (github.com/oosexgang/hakios-xnu-kernel, MIT; see NOTICE). */
 /*
  * The realme 8i's battery, published by MapplePowerSource. Boot-arg mp_gauge=1; mp_gauge=2 says every reading in the log, every 2 s
  * instead of every 10; mp_gauge=3 takes the percentage from the voltage alone (the way without Android's number).

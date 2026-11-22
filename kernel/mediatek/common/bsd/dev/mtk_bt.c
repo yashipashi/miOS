@@ -1,3 +1,4 @@
+/* From HakiOS (github.com/oosexgang/hakios-xnu-kernel, MIT; see NOTICE). */
 /*
  * Bluetooth on a MediaTek phone: the skeleton. It is the part of HakiOS's redwood_connsys.c Bluetooth (the Infinix Hot 20's working driver, MT6768 with
  * an MT6631 in CONNSYS; docs/bluetooth-x6826b.md) that does not depend on the phone: what iOS 16.5's bluetoothd needs from a kernel to take a
