@@ -1,0 +1,12 @@
+# Nothing of Apple's and nothing of the vendor's (LEGAL.md).
+*.img
+*.ipsw
+*.dtb
+*.dtbo
+*.bin
+*.adt
+*.zip
+fw-*/
+evidence/
+__pycache__/
+.DS_Store
