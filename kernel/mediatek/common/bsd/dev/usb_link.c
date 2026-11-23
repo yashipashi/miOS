@@ -207,7 +207,7 @@ usblink_probe(void)
 #define EP4_TXFIFO      (64 + 2112)     /* usbmux bulk */
 #define EP4_RXFIFO      (64 + 2624)     /* ends at 3200 */
 
-#define TOPRGU_PA       0x10007000u
+extern uint64_t mapple_toprgu_pa(void);         /* iokit/Kernel/arm/MapplePlatformExpert.cpp: the SoC's watchdog */
 #define WDT_MODE        0x00
 #define WDT_SWRST       0x14
 #define WDT_SWRST_KEY   0x1209
@@ -1972,7 +1972,7 @@ usblink_start(vm_offset_t tphy, vm_offset_t musb)
 	thread_t thread;
 
 	vl.musb = musb;
-	vl.toprgu = ml_io_map(TOPRGU_PA, 0x1000);
+	vl.toprgu = ml_io_map((vm_offset_t)mapple_toprgu_pa(), 0x1000);
 	vl.log_pos = 0;                 /* whole ring: the boot so far */
 	uint32_t std = 1;
 	PE_parse_boot_argn_alias("mp_usblink_std", "vivausbstd", &std, sizeof(std));

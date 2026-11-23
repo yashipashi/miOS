@@ -9,6 +9,7 @@
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
+#include <pexpert/device_tree.h>
 
 class MapplePlatformExpert : public IODTPlatformExpert {
 	OSDeclareDefaultStructors(MapplePlatformExpert);
@@ -44,11 +45,34 @@ MapplePlatformExpert::setUTCTimeOfDay(__unused clock_sec_t secs, __unused clock_
 
 OSDefineMetaClassAndStructors(MapplePlatformExpert, IODTPlatformExpert);
 
-#define TOPRGU_PA       0x10007000u
+#define TOPRGU_PA       0x10007000u       /* MT6781's; another SoC's ADT names its own (/chosen mapple-toprgu) */
 #define WDT_SWRST       0x14
 #define WDT_SWRST_KEY   0x1209
 
 extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+
+/*
+ * The watchdog (TOPRGU) whose software reset restarts the phone: /chosen's mapple-toprgu (mkadt.py, from the SoC
+ * file's TOPRGU: the MT6855 has it at 0x1c007000), else MT6781's. Both have the mt6589 layout (WDT_SWRST at 0x14).
+ * Also usb_link.c's. Read once; the device tree is there from the first instruction.
+ */
+extern "C" uint64_t
+mapple_toprgu_pa(void)
+{
+	static uint64_t pa;
+	if (pa == 0) {
+		DTEntry e;
+		void const *p = NULL;
+		unsigned int sz = 0;
+		uint64_t v = TOPRGU_PA;
+		if (SecureDTLookupEntry(NULL, "/chosen", &e) == kSuccess &&
+		    SecureDTGetProperty(e, "mapple-toprgu", &p, &sz) == kSuccess && sz == sizeof(uint64_t)) {
+			__builtin_memcpy(&v, p, sizeof(v));
+		}
+		pa = v;
+	}
+	return pa;
+}
 
 /* Boot-arg mp_poweroff: 0 power off restarts, 1 Android's power off; 0 on a safe boot. */
 static uint32_t gMapplePowerOff;
@@ -65,7 +89,7 @@ MapplePlatformExpert::haltRestart(unsigned int type)
 
 	if (type == kPERestartCPU || type == kPEHaltCPU) {
 		if (toprgu == 0) {
-			toprgu = ml_io_map(TOPRGU_PA, 0x1000);
+			toprgu = ml_io_map((vm_offset_t)mapple_toprgu_pa(), 0x1000);
 		}
 		if (type == kPEHaltCPU && gMapplePowerOff == 1) {
 			mtk_pmic_poweroff();            /* returns, interrupts on, only when the power is still on */
@@ -94,7 +118,8 @@ MapplePlatformExpert::start(IOService *provider)
 	if (record == 0) {
 		gMapplePowerOff = 0;
 	}
-	IOLog("platform: mp_poweroff=%u%s\n", gMapplePowerOff, record == 0 ? " (safe boot)" : "");
+	IOLog("platform: mp_poweroff=%u%s, watchdog at 0x%llx\n", gMapplePowerOff, record == 0 ? " (safe boot)" : "",
+	    (unsigned long long)mapple_toprgu_pa());
 #if defined(MT6781)
 	mapple_mem4g_report();
 #endif

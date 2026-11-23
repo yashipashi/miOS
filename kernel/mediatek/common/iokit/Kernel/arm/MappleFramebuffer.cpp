@@ -1520,11 +1520,32 @@ mapple_fb_panic_show(void)
 	}
 }
 
+/*
+ * Boot-arg mp_fb_pipe (1 default): 0 = never map the display pipe's registers. Their addresses above are MT6781's; on
+ * another SoC (devonn's MT6855: OVL0 at 0x14002000, DSI0 at 0x14017000) they are other blocks, so such a phone boots
+ * with mp_fb_pipe=0 until its own table is here: no layer is found, and the frames are copied into LK's buffer as
+ * without a pipe (no flip, scanout, resizer, colour or backlight register).
+ */
+static uint32_t
+mapple_fb_pipe(void)
+{
+	static uint32_t pipe = 2;
+	if (pipe == 2) {
+		uint32_t v = 1;
+		(void)PE_parse_boot_argn("mp_fb_pipe", &v, sizeof(v));
+		pipe = v != 0;
+	}
+	return pipe;
+}
+
 bool
 AppleCLCD::dispMap(void)
 {
 	static const uint64_t pa[10] = { DISP_OVL0_PA, DISP_OVL0_2L_PA, SMI_LARB0_PA, SMI_LARB1_PA, DISP_DSI0_PA, DISP_CCORR0_PA,
 		DISP_MMSYS_PA, DISP_MUTEX_PA, DISP_RDMA0_PA, DISP_RSZ0_PA };
+	if (!mapple_fb_pipe()) {
+		return false;
+	}
 	for (int i = 0; i < (fRszArg != 0 ? 10 : 6); i++) {
 		if (fDispMap[i] != NULL) {
 			continue;
