@@ -1,7 +1,14 @@
 #pragma once
 #include <stdint.h>
 
-#if defined(SPACED)
+#if defined(DEVONN)
+/* devonn (MT6855): the buffer OVL0 scans when LK hands over -- the second of LK's three at atag,videolfb 0xfe0d0000,
+ * read back from OVL0's layer registers on the phone (V20-V23) and checked again by mt6855.c at every boot */
+#define FB_BASE		0xfeac6000UL
+#define FB_W		1080
+#define FB_H		2400
+#define FB_STRIDE	(FB_W * 4)
+#elif defined(SPACED)
 #define FB_BASE		0x771b0000UL	/* LK atag,videolfb fb_base, the first of its three buffers */
 #define FB_W		1080
 #define FB_H		2412

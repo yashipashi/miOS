@@ -14,7 +14,9 @@
 #include "console.h"
 #include "bootrec.h"
 
-#define UFS_BASE	0x11270000UL	/* ufshci@11270000 (viva DTB, VIVA.md) */
+#ifndef UFS_BASE
+#define UFS_BASE	0x11270000UL	/* ufshci@11270000 (viva DTB, VIVA.md); another SoC's shim gives its own (-DUFS_BASE=) */
+#endif
 
 #define REG_IS		0x20
 #define REG_HCS		0x30

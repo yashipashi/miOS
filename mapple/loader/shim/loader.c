@@ -118,10 +118,18 @@ const char *loader_boot(uintptr_t dtb)
 {
 	uint64_t rd_start, rd_end;
 
+#ifdef SHIM_APPENDED_PAYLOAD
+	/* LK started this program as boot's kernel with the payload appended to it (tools/lkshim_bootimg.py): the
+	 * ramdisk LK loaded is Android's, untouched. rd_* is the payload's range from here on. */
+	if (!shim_payload(&rd_start, &rd_end))
+		return "no MAPPLEPL payload after the shim";
+	con_hex2("PAYLOAD", "lo=", rd_start, "hi=", rd_end);
+#else
 	if (!fdt_chosen_u64(dtb, "linux,initrd-start", &rd_start) ||
 	    !fdt_chosen_u64(dtb, "linux,initrd-end", &rd_end))
 		return "no initrd in /chosen";
 	con_hex2("INITRD", "lo=", rd_start, "hi=", rd_end);
+#endif
 
 	const struct payload *p = (const struct payload *)rd_start;
 	if (!magic_ok(p->magic))
