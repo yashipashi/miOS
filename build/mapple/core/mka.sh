@@ -10,6 +10,7 @@
 #   TOUCH_FW=path      the phone's FW_NF_ILI7807S_*.bin into the payload (item ilifw); the zip's products otherwise
 #                      read it from the tail area, where the zip puts it; the development layout takes fw-touch/'s
 #   XCODE15_DEVELOPER_DIR=path  Xcode 15.4's Developer directory, if Spotlight can't find it
+#   CMDLINE_EXTRA="a=1 b=2"     boot-args merged last over the payload's line (a bring-up stage's switches)
 # Steps that need sudo print the command and stop; run it, then mka again.
 set -euo pipefail
 : "${MAPPLE_TOP:?. build/envsetup.sh first}" "${TARGET_DEVICE:?lunch first}"
@@ -76,8 +77,10 @@ req() {
 	echo "$v"
 }
 # soc_vendor (mediatek, qcom) picks kernel/<vendor>/; machine is the kernel's MACHINE_CONFIG; boot is how the phone's
-# boot loader starts ours: lk-chain (MediaTek's LK runs mtkloader, chained in front of Android's kernel) or abl
-# (Qualcomm's ABL starts an Android boot image from fastboot).
+# boot loader starts ours: lk-chain (MediaTek's LK runs mtkloader, chained in front of Android's kernel), lk-shim
+# (MediaTek's LK runs the shim itself as boot's kernel, the payload appended to it: single boot, for a phone mtkloader
+# does not know yet) or abl (Qualcomm's ABL starts an Android boot image from fastboot). soc_kernel (default: soc) is
+# the kernel/<vendor>/<layer> laid over the common tree, for a SoC whose kernel is another SoC's build.
 # tool NAME: AOSP's NAME.py as common.conf pins it (googlesource's base64 text), decoded into obj/
 tool() {
 	local f
@@ -93,7 +96,10 @@ SOC=$(req soc)
 SOC_VENDOR=$(req soc_vendor)
 MACHINE=$(req machine)
 BOOT=$(req boot)
-case $SOC_VENDOR/$BOOT in mediatek/lk-chain|qcom/abl) ;; *) echo "mka: device.conf: soc_vendor $SOC_VENDOR with boot $BOOT" >&2; exit 1 ;; esac
+KLAYER=$(conf soc_kernel "$DEV/device.conf")
+[ -n "$KLAYER" ] || KLAYER=$SOC
+GPU=$(conf gpu "$DEV/device.conf")
+case $SOC_VENDOR/$BOOT in mediatek/lk-chain|mediatek/lk-shim|qcom/abl) ;; *) echo "mka: device.conf: soc_vendor $SOC_VENDOR with boot $BOOT" >&2; exit 1 ;; esac
 KTOP=$TOP/kernel/$SOC_VENDOR
 # Xcode 15.4 builds the kernel (its iig) and the phone's programs (its iOS 17.5 SDK), as the runs so far were built;
 # the loader, the shim and Mesa's host tools use the usual Xcode. xcode-select is left alone.
@@ -143,7 +149,7 @@ step_kernel() {
 		return
 	fi
 	kc=DEVELOPMENT; [ "$TARGET_BUILD_VARIANT" = user ] && kc=RELEASE
-	stamp=$( { echo "$kc builder=openmapple prefix=/openmapple"; for t in common "$SOC"; do (cd "$KTOP/$t" &&
+	stamp=$( { echo "$kc builder=openmapple prefix=/openmapple"; for t in common "$KLAYER"; do (cd "$KTOP/$t" &&
 		git ls-files -z -c -o --exclude-standard | xargs -0 shasum); done; } | shasum | cut -d' ' -f1)
 	[ -f "$OUT/kernel" ] && [ "$(cat "$K/stamp" 2>/dev/null)" = "$stamp" ] && { say "kernel: sources unchanged"; return; }
 	(
@@ -165,7 +171,7 @@ step_kernel() {
 	export PATH="$K/bin:$PATH"
 	rm -rf "$D/xnu"; mkdir -p "$D/xnu"
 	(cd "$KTOP/common" && git ls-files -z -c -o --exclude-standard | rsync -a -0 --files-from=- ./ "$D/xnu/")
-	(cd "$KTOP/$SOC" && git ls-files -z -c -o --exclude-standard iokit osfmk | rsync -a -0 --files-from=- ./ "$D/xnu/")
+	(cd "$KTOP/$KLAYER" && git ls-files -z -c -o --exclude-standard iokit osfmk | rsync -a -0 --files-from=- ./ "$D/xnu/")
 	# Nothing of this Mac in the kernel: a neutral builder in the version string iOS shows (newvers.pl asks whoami),
 	# and the build directory mapped away from the __FILE__ strings of asserts and panics. Objects built with other
 	# flags are thrown away first.
@@ -237,12 +243,16 @@ step_adt() {
 step_payload() {
 	local cmdline size max kver c fw=${TOUCH_FW:-} ili=
 	cmdline=$(merge "$(conf cmdline "$COMMON_CONF") $(conf cmdline "$DEV/device.conf")" "$(conf "${INSTALL}_cmdline" "$DEV/device.conf")")
+	[ -z "${CMDLINE_EXTRA:-}" ] || cmdline=$(merge "$cmdline" "$CMDLINE_EXTRA")
+	[ ${#cmdline} -lt 608 ] || { echo "mka: the boot-args are ${#cmdline} characters, XNU keeps 607" >&2; exit 1; }
 	python3 "$BM/tools/mkpayload.py" "$OUT/kernel" "$OUT/$TARGET_DEVICE.adt" "$P/xnu.bin" --cmdline "$cmdline" >/dev/null
 	echo "$cmdline" > "$P/cmdline"
-	# for ABL the payload is the boot image's ramdisk as it is; mtkloader takes it in its xnup container, within its window
-	[ "$BOOT" = lk-chain ] || return 0
+	# for ABL the payload is the boot image's ramdisk as it is; mtkloader takes it in its xnup container, within its window;
+	# lk-shim appends it to the shim (bootimage)
+	[ "$BOOT" != abl ] || return 0
 	size=$(stat -f %z "$P/xnu.bin") max=$(req payload_max)
 	[ "$size" -lt $((max)) ] || { echo "mka: xnu.bin: $size bytes, over $max" >&2; exit 1; }
+	[ "$BOOT" = lk-chain ] || return 0
 	c=$KTOP/common
 	kver=mapple-$SOC-g$(git -C "$c" rev-parse --short=8 HEAD)
 	[ -z "$(git -C "$c" status --porcelain --untracked-files=no)" ] || kver=$kver-dirty
@@ -331,8 +341,27 @@ bootimage_abl() {
 	say "$P/boot-xnu.img: fastboot boot it (nothing is flashed)"
 }
 
+# lk-shim: the phone's own boot image with its kernel replaced by the shim and the payload appended to it
+# (tools/lkshim_bootimg.py); its header, its generic ramdisk and vendor_boot stay the phone's. ANDROID_BOOT= is a copy of
+# the stock boot partition the phone boots (devonn: boot_b); device.conf's bootimg_stock_sha256, when set, must match.
+bootimage_lkshim() {
+	if [ -z "${ANDROID_BOOT:-}" ]; then
+		say "bootimage skipped: ANDROID_BOOT=<a copy of your phone's stock boot image> makes $P/boot.img"
+		return
+	fi
+	need "$ANDROID_BOOT" "ANDROID_BOOT="
+	need "$OUT/shim.Image" "mka shim"
+	need "$P/xnu.bin" "mka payload"
+	set --
+	[ -z "$(conf bootimg_stock_sha256 "$DEV/device.conf")" ] || set -- --stock-sha256 "$(conf bootimg_stock_sha256 "$DEV/device.conf")"
+	python3 "$BM/tools/lkshim_bootimg.py" --stock "$ANDROID_BOOT" --shim "$OUT/shim.Image" --payload "$P/xnu.bin" \
+		--partition-size "$(req bootimg_partition_size)" --report "$P/boot.json" --out "$P/boot.img" "$@" >/dev/null
+	say "$P/boot.img: for the phone's boot partition (see the device repository's README before writing it)"
+}
+
 step_bootimage() {
 	[ "$BOOT" != abl ] || { bootimage_abl; return; }
+	[ "$BOOT" != lk-shim ] || { bootimage_lkshim; return; }
 	if [ -z "${ANDROID_BOOT:-}" ]; then
 		say "bootimage skipped: ANDROID_BOOT=<a backup of your phone's boot partition> makes $P/boot.img"
 		return
@@ -391,6 +420,8 @@ step_audio() {
 # of the repository (they build in place); the source is unpacked again when the patches or the Xcode change.
 step_gpu() {
 	local G=$OBJ/gpu tar p stamp
+	# gpu none: no Metal driver to build; root-tweaks.py gives the root the software-rendering workarounds instead
+	[ "$GPU" != none ] || { say "gpu: none (device.conf)"; return 0; }
 	tar=$(fetch mesa)
 	mkdir -p "$G"
 	(cd "$TOP/mapple/gpu/mali" && git ls-files -z -c -o --exclude-standard | rsync -a -0 --files-from=- ./ "$G/")
@@ -467,7 +498,12 @@ sys.exit(open(sys.argv[2]).read().split("\n")[2] != "blocks %d" % struct.unpack(
 
 for t in $targets; do
 	case $SOC_VENDOR/$t in
-	mediatek/mapple) set -- ipsw headers kernel shim loader adt payload installer bootimage userland manager audio gpu rootimage rootsparse zip ;;
+	mediatek/mapple)
+		if [ "$BOOT" = lk-shim ]; then	# no mtkloader, mapple-install or recovery zip: LK starts the shim, fastboot writes the root
+			set -- ipsw headers kernel shim adt payload bootimage userland manager audio gpu rootimage rootsparse
+		else
+			set -- ipsw headers kernel shim loader adt payload installer bootimage userland manager audio gpu rootimage rootsparse zip
+		fi ;;
 	# no mtkloader, mapple-install or recovery zip (ABL boots the boot image from fastboot), no Mali GPU
 	qcom/mapple) set -- ipsw headers kernel shim adt payload bootimage userland manager audio rootimage rootsparse ;;
 	qcom/loader|qcom/installer|qcom/gpu|qcom/zip) echo "mka: $t is MediaTek's (LK, mtkloader, Mali)" >&2; exit 1 ;;

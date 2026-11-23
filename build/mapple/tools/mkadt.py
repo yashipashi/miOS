@@ -151,6 +151,9 @@ def build(soc, dev, seed=None, ufs=False, audio=False, haptics=False, torch=Fals
         # from the synthetic ECID.
         ('mac-address-wifi0', wifi_mac(ecid)),
         ('mac-address-bluetooth0', bytes([0x02]) + struct.pack('>Q', ecid)[3:7] + b'\x02'),
+        # The SoC's watchdog (TOPRGU), where the kernel's restart writes its software reset (MapplePlatformExpert.cpp,
+        # usb_link.c); without it the kernel keeps MT6781's 0x10007000.
+        *((('mapple-toprgu', u64(soc.TOPRGU)),) if getattr(soc, 'TOPRGU', None) else ()),
     ], [node('memory-map', [ph()]),
         # Local boot policy (kern_csr.c): SIP relaxed like `csrutil disable`
         # (lp-sip0: untrusted kexts, unrestricted FS, task_for_pid, kernel
