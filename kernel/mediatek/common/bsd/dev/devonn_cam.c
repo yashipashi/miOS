@@ -10,6 +10,11 @@
  *    sequence (rails are GPIO-switched regulators), its 24 MHz MCLK on (camtg sel 1, CMMCLKn = pin function 1), its
  *    chip ID read 2 ms and 12 ms after power-up ended, then everything off again in reverse and the camtg mux and pin
  *    modes put back as they were. Power-up gives up after UP_MS; I2C transfers end within 100 ms (MTKI2C).
+ * 2  only on the USB link's "cam tp": the SENINF test pattern captured by CAMSV2 into memory, no sensor: CAM_MAIN on
+ *    (SPM, bus protection), CAMSYS clocks, seninf1's test model -> mux1 -> CAM_MUX k -> CAMSV2's IMGO (640x480 RAW10
+ *    into a 0xA5-filled contiguous buffer below 4 GiB) for k = 3..12 until a start of frame, then all off again in
+ *    reverse. Registers: mios/research/mt6855-camera-soc.md (most inferred from MediaTek's MT6879 driver: this
+ *    step finds out). Every poll is bounded; every write's read-back is logged.
  */
 #if defined(ARM64_BOARD_CONFIG_MT6781)
 #include <stdbool.h>
@@ -28,6 +33,8 @@ extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 extern int mios_i2c_xfer_bus(uint32_t bus, uint8_t addr, const uint8_t *wbuf, uint32_t wlen, uint8_t *rbuf, uint32_t rlen);
 extern int mios_gpio_set(uint32_t pin, int high);                                     /* iokit/Kernel/arm/MTKIO.cpp */
 extern int mios_gpio_get(uint32_t pin, int *high);
+extern void *IOMallocContiguous(vm_size_t size, vm_size_t alignment, uint64_t *physicalAddress);
+extern void IOFreeContiguous(void *address, vm_size_t size);
 void devonn_cam_start(uint32_t steps);                                                  /* mtk_cam.c */
 void devonn_cam_link(const char *args, char *out, size_t outLen);
 void devonn_cam_pins_i2c0(void);                                                        /* mtk_torch.c */
@@ -324,6 +331,191 @@ devonn_cam_pins_i2c0(void)
 	printf("torch: I2C0 pins: GPIO137 mode %u, GPIO138 mode %u\n", pin_mode(137), pin_mode(138));
 }
 
+/* ---- step 2: the test pattern through CAMSV2 (see the top) ---- */
+#define INFRA_AO        0x10001000u
+#define IFR_BP_CLR0     0xc18u          /* CAM_MAIN bus protection step 0: bits 16, 26 */
+#define IFR_BP_SET0     0xc14u
+#define IFR_BP_CLR1     0xc28u          /* step 1: bits 9, 10 */
+#define IFR_BP_SET1     0xc24u
+#define CAMSYS          0x1a000000u     /* CG_CON +0, SET +4 (gate), CLR +8 (ungate) */
+#define LARB13          0x1a001000u
+#define SENINF          0x1a004000u     /* TOP +0, seninf1 CTRL +0x200, CAM_MUX +0x400, test model +0x600, mux1 +0xd00 */
+#define CAMSV2          0x1a092000u
+#define PWR_ON          (1u << 2)
+#define PWR_ON2         (1u << 3)
+#define PWR_RST_B       (1u << 0)
+#define PWR_ISO         (1u << 1)
+#define PWR_CLK_DIS     (1u << 4)
+#define PWR_SRAM_PDN    (1u << 8)
+#define PWR_SRAM_ACK    (1u << 12)
+#define CG_CAMSV        ((1u << 0) | (1u << 6) | (1u << 7) | (1u << 8) | (1u << 10) | (1u << 18) | (1u << 19))
+#define TP_W            640
+#define TP_H            480
+
+static vm_offset_t infra, camsys, larb13, seninf, camsv;
+
+static bool
+poll_bits(vm_offset_t b, uint32_t off, uint32_t mask, uint32_t want, uint32_t us)
+{
+	for (uint32_t t = 0; t < us; t += 10) {
+		if ((rd(b, off) & mask) == want) {
+			return true;
+		}
+		delay(10);
+	}
+	return false;
+}
+
+static size_t
+tp(char *out, size_t len)
+{
+	size_t o = 0;
+	uint32_t pwr, st;
+	uint64_t pa = 0;
+	size_t stride = (TP_W * 10 / 8 + 15) & ~15u, bytes = stride * TP_H;
+	uint8_t *buf;
+	bool domain = false, ok = true;
+	int found = -1;
+
+	map();
+	if (infra == 0) {
+		infra = ml_io_map(INFRA_AO, 0x1000);
+		camsys = ml_io_map(CAMSYS, 0x1000);
+		larb13 = ml_io_map(LARB13, 0x1000);
+		seninf = ml_io_map(SENINF, 0x1000);
+		camsv = ml_io_map(CAMSV2, 0x1000);
+	}
+	st = rd(spm, SPM_STATUS);
+	if (!((st >> 27) & 1)) {
+		say("cam: tp: MM_INFRA is off (status %#x): nothing done\n", st);
+		return o;
+	}
+	buf = IOMallocContiguous(bytes, 16384, &pa);
+	if (buf == NULL || pa + bytes > (1ull << 32)) {
+		say("cam: tp: no contiguous buffer below 4 GiB (pa %#llx)\n", pa);
+		if (buf) {
+			IOFreeContiguous(buf, bytes);
+		}
+		return o;
+	}
+	memset(buf, 0xa5, bytes);
+	/* clocks: cam_sel on as LK set it, seninf mux 208 MHz (sel 2) */
+	wr(top, 0xf0 + CLK_CLR, 1u << 7);
+	wr(top, 0x80 + CLK_CLR, (7u << 8) | (1u << 15));
+	wr(top, 0x80 + CLK_SET, 2u << 8);
+	wr(top, CLK_CFG_UPDATE, 1u << 29);
+	/* CAM_MAIN on (scpsys order) */
+	pwr = rd(spm, SPM_CAM_MAIN);
+	wr(spm, SPM_CAM_MAIN, pwr | PWR_ON);
+	wr(spm, SPM_CAM_MAIN, rd(spm, SPM_CAM_MAIN) | PWR_ON2);
+	domain = true;
+	if (!poll_bits(spm, SPM_STATUS, 1u << 17, 1u << 17, 10000) || !poll_bits(spm, SPM_STATUS_2ND, 1u << 17, 1u << 17, 10000)) {
+		say("cam: tp: CAM_MAIN did not come on (PWR_CON %#x)\n", rd(spm, SPM_CAM_MAIN));
+		ok = false;
+		goto off;
+	}
+	delay(100);
+	wr(spm, SPM_CAM_MAIN, rd(spm, SPM_CAM_MAIN) & ~PWR_CLK_DIS);
+	wr(spm, SPM_CAM_MAIN, rd(spm, SPM_CAM_MAIN) & ~PWR_ISO);
+	wr(spm, SPM_CAM_MAIN, rd(spm, SPM_CAM_MAIN) | PWR_RST_B);
+	wr(camsys, 0x8, (1u << 0) | (1u << 18) | (1u << 19));
+	wr(spm, SPM_CAM_MAIN, rd(spm, SPM_CAM_MAIN) & ~PWR_SRAM_PDN);
+	if (!poll_bits(spm, SPM_CAM_MAIN, PWR_SRAM_ACK, 0, 10000)) {
+		say("cam: tp: CAM_MAIN SRAM ack stays (PWR_CON %#x)\n", rd(spm, SPM_CAM_MAIN));
+		ok = false;
+		goto off;
+	}
+	wr(infra, IFR_BP_CLR1, (1u << 9) | (1u << 10));
+	wr(infra, IFR_BP_CLR0, (1u << 16) | (1u << 26));
+	wr(camsys, 0x8, CG_CAMSV);
+	say("cam: tp: CAM_MAIN on (PWR_CON %#x), CAMSYS CG %#x, larb13 port6 %#x\n", rd(spm, SPM_CAM_MAIN),
+	    rd(camsys, 0), rd(larb13, 0x398));
+	if (rd(larb13, 0x398) & 1) {
+		say("cam: tp: larb13 port 6 goes through the IOMMU: not capturing\n");
+		ok = false;
+		goto off;
+	}
+	/* CAMSV2: reset, IMGO to the buffer, grab window, interrupts */
+	wr(camsv, 0x20, 1);
+	(void)poll_bits(camsv, 0x20, 3, 3, 1000);
+	wr(camsv, 0x20, 4);
+	wr(camsv, 0x20, 0);
+	wr(camsv, 0x420, (uint32_t)pa);
+	wr(camsv, 0x42c, (uint32_t)(TP_W * 10 / 8 - 1));
+	wr(camsv, 0x430, TP_H - 1);
+	wr(camsv, 0x434, (uint32_t)stride);
+	wr(camsv, 0x138, (uint32_t)TP_W << 16);
+	wr(camsv, 0x13c, (uint32_t)TP_H << 16);
+	wr(camsv, 0x18, (1u << 4) | (1u << 6) | (1u << 11) | (1u << 16) | (1u << 17));
+	wr(camsv, 0x10, rd(camsv, 0x10) | 1u | (1u << 4));     /* TG + IMGO (I: bit 4) */
+	wr(camsv, 0x130, rd(camsv, 0x130) | 1);
+	say("cam: tp: CAMSV2 base %#x size %#x/%#x stride %#x module_en %#x\n", rd(camsv, 0x420), rd(camsv, 0x42c),
+	    rd(camsv, 0x430), rd(camsv, 0x434), rd(camsv, 0x10));
+	/* seninf1 test model -> mux1 (source TEST_MODEL), TOP: mux1 <- seninf1 */
+	wr(seninf, 0x220, rd(seninf, 0x220) | 1);
+	wr(seninf, 0x200, rd(seninf, 0x200) | 1);
+	wr(seninf, 0x60c, (uint32_t)TP_H << 16 | TP_W);
+	wr(seninf, 0x610, 7);
+	wr(seninf, 0x618, 100u << 16 | 100u);
+	wr(seninf, 0x608, (0xcu << 4) | 1);
+	wr(seninf, 0x10, rd(seninf, 0x10) & ~0xfu);
+	wr(seninf, 0xd04, (rd(seninf, 0xd04) & ~0xfu) | 1);
+	wr(seninf, 0xd00, rd(seninf, 0xd00) | 1);
+	wr(camsv, 0x134, rd(camsv, 0x134) | 1);                 /* VFDATA last */
+	for (int k = 3; k <= 12 && found < 0; k++) {
+		uint32_t creg = 0x400 + 4 * (uint32_t)(k / 4), sh = 8 * (uint32_t)(k % 4);
+		wr(seninf, creg, rd(seninf, creg) & ~(0xfu << sh));    /* source: mux1 (0) */
+		wr(seninf, 0x410, rd(seninf, 0x410) | (1u << k));
+		uint32_t ints = 0;
+		for (int t = 0; t < 100 && !(ints & ((1u << 6) | (1u << 11))); t++) {
+			ints |= rd(camsv, 0x1c);
+			delay(1000);
+		}
+		if (ints & ((1u << 6) | (1u << 11))) {
+			found = k;
+		}
+		say("cam: tp: CAM_MUX %d: CAMSV2 int %#x, TG state %#x\n", k, ints, rd(camsv, 0x16c));
+		if (found < 0) {
+			wr(seninf, 0x410, rd(seninf, 0x410) & ~(1u << k));
+		}
+	}
+	if (found >= 0) {
+		delay(100000);          /* a few frames */
+		size_t changed = 0;
+		for (size_t i = 0; i < bytes; i++) {
+			changed += buf[i] != 0xa5;
+		}
+		say("cam: tp: CAM_MUX %d feeds CAMSV2: %zu of %zu buffer bytes written; first %02x %02x %02x %02x %02x\n",
+		    found, changed, bytes, buf[0], buf[1], buf[2], buf[3], buf[4]);
+	} else {
+		say("cam: tp: no CAM_MUX output 3..12 reached CAMSV2\n");
+	}
+	/* off, in reverse */
+	wr(camsv, 0x134, rd(camsv, 0x134) & ~1u);
+	wr(camsv, 0x130, rd(camsv, 0x130) & ~1u);
+	wr(camsv, 0x20, 4);
+	wr(camsv, 0x20, 0);
+	wr(seninf, 0x410, 0);
+	wr(seninf, 0x608, 0);
+	wr(seninf, 0xd00, rd(seninf, 0xd00) & ~1u);
+	wr(seninf, 0x200, rd(seninf, 0x200) & ~1u);
+	wr(seninf, 0x220, rd(seninf, 0x220) & ~1u);
+	wr(camsys, 0x4, CG_CAMSV);
+off:
+	if (domain) {
+		wr(infra, IFR_BP_SET0, (1u << 16) | (1u << 26));
+		wr(infra, IFR_BP_SET1, (1u << 9) | (1u << 10));
+		wr(spm, SPM_CAM_MAIN, rd(spm, SPM_CAM_MAIN) | PWR_SRAM_PDN);
+		wr(spm, SPM_CAM_MAIN, rd(spm, SPM_CAM_MAIN) | PWR_ISO);
+		wr(spm, SPM_CAM_MAIN, rd(spm, SPM_CAM_MAIN) & ~PWR_RST_B);
+		wr(spm, SPM_CAM_MAIN, rd(spm, SPM_CAM_MAIN) | PWR_CLK_DIS);
+		wr(spm, SPM_CAM_MAIN, rd(spm, SPM_CAM_MAIN) & ~(PWR_ON | PWR_ON2));
+		say("cam: tp: CAM_MAIN off (PWR_CON %#x, was %#x)%s\n", rd(spm, SPM_CAM_MAIN), pwr, ok ? "" : " after a failure");
+	}
+	IOFreeContiguous(buf, bytes);
+	return o;
+}
+
 void
 devonn_cam_link(const char *args, char *out, size_t outLen)
 {
@@ -332,6 +524,16 @@ devonn_cam_link(const char *args, char *out, size_t outLen)
 
 	while (*args == ' ') {
 		args++;
+	}
+	if (strncmp(args, "tp", 2) == 0) {
+		if (steps < 3) {
+			snprintf(out, outLen, "cam: mi_cam_steps=%u: tp needs 3\n", steps);
+			return;
+		}
+		lck_mtx_lock(&dcam_lock);
+		tp(out, outLen);
+		lck_mtx_unlock(&dcam_lock);
+		return;
 	}
 	pwr = strncmp(args, "power", 5) == 0;
 	if (pwr) {
@@ -379,8 +581,8 @@ devonn_cam_start(uint32_t s)
 {
 	thread_t t;
 
-	steps = s > 2 ? 2 : s;
-	printf("cam: devonn, mi_cam_steps=%u%s\n", s, s > 2 ? " (only steps 0 and 1 are there)" : "");
+	steps = s > 3 ? 3 : s;
+	printf("cam: devonn, mi_cam_steps=%u%s\n", s, s > 3 ? " (only steps 0-2 are there)" : "");
 	if (steps >= 1 && kernel_thread_start(boot_status, NULL, &t) == KERN_SUCCESS) {
 		thread_deallocate(t);
 	}

@@ -319,6 +319,64 @@ pattern(uint8_t *bgra, size_t stride, int w, int h, uint64_t frame)
 
 static frame_source fill_frame = pattern;
 
+/*
+ * Raw frames (rawpipe.h): until the kernel streams a sensor, a frame file stands in when present:
+ * RAW_FILE with RAW_FILE".txt" = "WIDTH HEIGHT BAYER BLACK PACKING" (BAYER rggb/grbg/gbrg/bggr, PACKING packed10/u16;
+ * e.g. "2040 1536 gbrg 64 packed10" for the S5KJN1's binned mode). Read once at start.
+ */
+#include "rawpipe.h"
+#define RAW_FILE        "/private/var/root/mios-dev/camera.raw"
+
+static struct {
+	uint8_t *data;
+	struct rawpipe_frame f;
+	struct rawpipe_state s;
+} rawsrc;
+
+static void
+raw_source(uint8_t *bgra, size_t stride, int w, int h, uint64_t frame)
+{
+	(void)frame;
+	rawpipe_render(&rawsrc.f, &rawsrc.s, bgra, stride, w, h);
+}
+
+static void
+raw_source_load(void)
+{
+	FILE *t = fopen(RAW_FILE ".txt", "r");
+	char bayer[8] = "", packing[12] = "";
+	int w = 0, h = 0, black = 64;
+	if (t == NULL) {
+		return;
+	}
+	int n = fscanf(t, "%d %d %7s %d %11s", &w, &h, bayer, &black, packing);
+	fclose(t);
+	size_t stride = strcmp(packing, "u16") == 0 ? (size_t)w * 2 : (size_t)w / 4 * 5;
+	FILE *f = n == 5 && w > 1 && h > 1 && w <= 16384 && h <= 16384 ? fopen(RAW_FILE, "rb") : NULL;
+	uint8_t *data = f ? malloc(stride * (size_t)h) : NULL;
+	if (data == NULL || fread(data, stride, (size_t)h, f) != (size_t)h) {
+		fprintf(stderr, "mios-captured: %s not usable (%d fields, %dx%d)\n", RAW_FILE, n, w, h);
+		free(data);
+		if (f) {
+			fclose(f);
+		}
+		return;
+	}
+	fclose(f);
+	static const char *const orders[] = { "rggb", "grbg", "gbrg", "bggr" };
+	enum rawpipe_bayer b = RAW_RGGB;
+	for (int i = 0; i < 4; i++) {
+		if (strcmp(bayer, orders[i]) == 0) {
+			b = (enum rawpipe_bayer)i;
+		}
+	}
+	rawsrc.data = data;
+	rawsrc.f = (struct rawpipe_frame){ data, w, h, stride, b, strcmp(packing, "u16") == 0 ? RAW_U16 : RAW_PACKED10, black };
+	rawpipe_init(&rawsrc.s);
+	fill_frame = raw_source;
+	fprintf(stderr, "mios-captured: camera frames from %s (%dx%d %s, black %d)\n", RAW_FILE, w, h, bayer, black);
+}
+
 static struct {
 	dispatch_queue_t queue;         /* sessions and the source's properties */
 	dispatch_queue_t photos;        /* JPEG encoding, off the preview's queue */
@@ -1296,6 +1354,7 @@ main(void)
 	dispatch_source_t timer;
 	int k = 0;
 
+	raw_source_load();
 	cm.start = lib ? dlsym(lib, "FigXPCServerStart") : NULL;
 	cm.op = lib ? dlsym(lib, "FigXPCMessageGetOpCode") : NULL;
 	cm.associate = lib ? dlsym(lib, "FigXPCServerAssociateObjectWithConnection") : NULL;
