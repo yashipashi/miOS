@@ -331,8 +331,22 @@ drain(uint32_t wp)
 			for (int i = 0; i < 3; i++) {
 				s.d[i] = (int32_t)((int64_t)s.d[i] * 7505747 / g);
 			}
+		} else if ((s.type == SH_MAG || s.type == SH_PRESSURE) && g) {
+			for (int i = 0; i < 3; i++) {
+				s.d[i] = (int32_t)((int64_t)s.d[i] * 100 / g);    /* uT / hPa x100, as MiOSSPU takes them */
+			}
+		} else if (s.type == SH_LIGHT && g) {
+			s.d[0] = (int32_t)((int64_t)s.d[0] / g);              /* lux */
+		} else if (s.type == SH_PROX) {
+			/*
+			 * sensors-2.0 proximity (I, mios/research/mt6855-scp-sensorhub.md): value[0] the near/far state (0 =
+			 * near), value[1] the raw count; MiOSSPU takes MT6781's {raw, oneshot}. First records are logged.
+			 */
+			int32_t st = s.d[0];
+			s.d[0] = s.d[1];
+			s.d[1] = st;
 		}
-		if (records <= 3 || (records % 2000) == 0) {
+		if (records <= 3 || (records % 2000) == 0 || (s.type < TYPES && by_type[s.type] <= 3 && s.type != SH_ACCEL)) {
 			printf("scp55: record %u: type %u action %u values %d %d %d (gain %u)\n", records, it[0], it[1],
 			    (int32_t)get32(it + 12), (int32_t)get32(it + 16), (int32_t)get32(it + 20), g);
 		}
@@ -639,6 +653,28 @@ worker(__unused void *arg, __unused wait_result_t w)
 	}
 	timesync();
 	(void)ctrl(0, CTRL_UNMASK, NULL, 0);
+	/*
+	 * The sensor list (gains, names): the hub fills the list ring only when asked, with a LIST notify of type 0 and no
+	 * payload; its LIST notify back carries the ring's write position (sensors-2.0 sensor_list.c
+	 * sensor_list_seq_get_list). Without it no gain is known and values pass through unscaled (seen 8 Dec 2026).
+	 */
+	{
+		bool have = false;
+		for (int i = 0; i < 100 && !notify_out(0, NOTIFY_LIST); i++) {
+			pause_ms(1);
+		}
+		for (int i = 0; i < 300 && !have; i++) {
+			while (pump()) {
+			}
+			for (unsigned t = 0; t < TYPES && !have; t++) {
+				have = gain[t] != 0;
+			}
+			if (!have) {
+				pause_ms(1);
+			}
+		}
+		printf("scp55: sensor list %s\n", have ? "read" : "NOT answered in 300 ms (values unscaled)");
+	}
 	uint64_t last_sync = __builtin_arm_rsr64("CNTVCT_EL0"), last_tick = last_sync, up = last_sync;
 	uint32_t said_records = 0;
 	for (;;) {

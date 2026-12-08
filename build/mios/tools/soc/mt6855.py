@@ -9,6 +9,7 @@ NAMES = dict(platform='mios,platform', io='mios-io', display='mios,display', fbc
              ufs='mios-ufs', firmware='mios-shim')
 # As mt6781.py: the root's SoC entry and the cores' compatible are what ios-sweet's tree said; nothing reads them.
 ROOT_COMPAT = 'qcom,sm7150'
+DISPLAY_SOC = 'mt6855'                   # MiOSFramebuffer.cpp's MT6855 display table (mios/research/mt6855-display-scanout.md)
 CPU_COMPAT = ('qcom,kryo470', 'ARM,v8')
 GICD = (0x0c000000, 0x40000)            # gic500@0c000000 (DT reg 0x400000 covers both); PIDR2 0x3b read on the phone
 GICR = (0x0c040000, 0x200000)           # 8 redistributors x 0x20000

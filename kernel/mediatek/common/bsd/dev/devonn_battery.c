@@ -28,6 +28,11 @@
  * AICR = 100 mA + (field - 2) x 25 mA (bits 6:0), CC = 300 mA + (field - 6) x 50 mA (bits 5:0); the charger's watchdog
  * is off (0x12A), so the values hold. Boot-arg mi_bat_chg=0 leaves LK's values.
  *
+ * Temperature (8 Dec 2026, mios/research/mt6855-thermal.md 4): with the battery's NTC read (bsd/dev/mt6855_thermal.c,
+ * mi_therm55=1) it is reported to iOS and limits charging as Motorola's JEITA/mmi zones do: off below 0 C and from
+ * 50 C (on again inside 6..47 C), 1000 mA under 10 C, 500 mA from 45 C; and the board's ap_ntc as stock's charger
+ * cooling: 1000 mA from 44 C, 500 mA from 47 C. Without a reading: as before (no limit, no temperature).
+ *
  * Boot-arg mi_bat=1 turns it on (and the I2C5 node, device/motorola/devonn/adt.py); 0, the default, leaves the
  * static 100 %.
  */
@@ -41,6 +46,8 @@
 #include <sys/systm.h>
 
 extern int mios_i2c_xfer_bus(uint32_t bus, uint8_t addr, const uint8_t *wbuf, uint32_t wlen, uint8_t *rbuf, uint32_t rlen);
+extern int mt6855_therm_battery_decic(int32_t *out);                    /* bsd/dev/mt6855_thermal.c */
+extern int mt6855_therm_ap_ntc_decic(int32_t *out);
 
 bool devonn_battery_init(void);
 bool devonn_battery_read(int32_t *percent_hundredths, int32_t *mv, int32_t *ma, bool *external, bool *current,
@@ -94,6 +101,30 @@ wr(uint8_t reg, uint8_t v)
 
 static uint32_t chg_policy = 1;
 static int last_rp = -1;
+static bool temp_stop;                  /* charging off for the battery's temperature (hysteresis) */
+static int32_t last_cap = -1;
+
+/* the charge current cap (mA) for the temperatures, 0 = no charging; -1 when nothing is known */
+static int32_t
+temp_cap(int32_t *bt_out, bool *have_bt)
+{
+	int32_t bt = 0, ap = 0, cap = -1;
+	*have_bt = mt6855_therm_battery_decic(&bt) == 0;
+	*bt_out = bt;
+	if (*have_bt) {
+		if (temp_stop ? (bt < 60 || bt > 470) : (bt < 0 || bt >= 500)) {
+			temp_stop = true;
+			return 0;
+		}
+		temp_stop = false;
+		cap = bt < 100 ? 1000 : bt >= 450 ? 500 : 1500;
+	}
+	if (mt6855_therm_ap_ntc_decic(&ap) == 0) {
+		int32_t c = ap >= 470 ? 500 : ap >= 440 ? 1000 : 1500;
+		cap = cap < 0 ? c : MIN(cap, c);
+	}
+	return cap;
+}
 
 /* the input limit from the Type-C source's advertisement (see the top); called with VBUS present */
 static void
@@ -106,7 +137,27 @@ charge_policy(void)
 	/* sink: CC1 state bits 1:0, CC2 bits 3:2 (1 Rp default, 2 Rp 1.5 A, 3 Rp 3.0 A) */
 	int rp = MAX(cc & 3, (cc >> 2) & 3);
 	uint32_t ma = rp == 3 ? 2000 : rp == 2 ? 1500 : 500;
-	uint8_t want_aicr = (uint8_t)((ma - 100) / 25 + 2), want_cc = (uint8_t)(((ma > 500 ? 1500 : 500) - 300) / 50 + 6);
+	int32_t bt, cc_ma = ma > 500 ? 1500 : 500;
+	bool have_bt;
+	int32_t cap = temp_cap(&bt, &have_bt);
+	uint8_t top1 = 0;
+	if (cap >= 0 && rd(CHG_TOP1, &top1, 1)) {
+		bool en = cap > 0;
+		if ((top1 & 1) != en) {
+			(void)wr(CHG_TOP1, (uint8_t)((top1 & ~1u) | en));
+			printf("battery: charging %s (battery %d.%d C)\n", en ? "on again" : "OFF for the temperature", bt / 10,
+			    (bt < 0 ? -bt : bt) % 10);
+		}
+		if (cap > 0) {
+			cc_ma = MIN(cc_ma, cap);
+		}
+		if (cap != last_cap) {
+			printf("battery: temperature cap %d mA (battery %s%d.%d C)\n", cap, have_bt ? "" : "unknown, ", bt / 10,
+			    (bt < 0 ? -bt : bt) % 10);
+			last_cap = cap;
+		}
+	}
+	uint8_t want_aicr = (uint8_t)((ma - 100) / 25 + 2), want_cc = (uint8_t)((cc_ma - 300) / 50 + 6);
 	if (!rd(CHG_AICR, &aicr, 1) || !rd(CHG_ICHG, &ichg, 1)) {
 		return;
 	}
@@ -117,8 +168,8 @@ charge_policy(void)
 		(void)wr(CHG_ICHG, (uint8_t)((ichg & 0xc0) | want_cc));
 	}
 	if (rp != last_rp) {
-		printf("battery: Type-C source Rp %s (CC 0x%02x): input limit %u mA, charge current %u mA\n",
-		    rp == 3 ? "3.0 A" : rp == 2 ? "1.5 A" : "default", cc, ma, ma > 500 ? 1500 : 500);
+		printf("battery: Type-C source Rp %s (CC 0x%02x): input limit %u mA, charge current %d mA\n",
+		    rp == 3 ? "3.0 A" : rp == 2 ? "1.5 A" : "default", cc, ma, cc_ma);
 		last_rp = rp;
 	}
 }
@@ -245,8 +296,14 @@ devonn_battery_read(int32_t *percent_hundredths, int32_t *mv, int32_t *ma, bool 
 	*external = ext;
 	*current = charging;
 	*status = charging ? 1 : done ? 4 : 3;          /* as Linux numbers it: 1 charging, 3 not charging, 4 full */
-	*temp_decic = 250;
-	*temp = false;
+	int32_t t;
+	if (mt6855_therm_battery_decic(&t) == 0) {
+		*temp_decic = t;
+		*temp = true;
+	} else {
+		*temp_decic = 250;
+		*temp = false;
+	}
 	return true;
 }
 #endif /* ARM64_BOARD_CONFIG_MT6781 */

@@ -202,6 +202,10 @@ watch(__unused void *arg, __unused wait_result_t w)
 				printf("torch: AW36515 flags %#x %#x\n", f1, f2);
 				overheated = (f1 & 0x04) != 0;
 				off(overheated ? "thermal shutdown" : "a flash fault");
+			} else if (mios_battery_temp_decic(&t) == 0 && t >= TORCH_MAX_DECIC) {
+				overheated = true;
+				printf("torch: battery %d.%d C\n", t / 10, t % 10);
+				off("overheated");
 			} else if (ns >= (uint64_t)TORCH_SECS * NSEC_PER_SEC) {
 				off("10 minutes");
 			}
@@ -284,6 +288,10 @@ torch_set(uint32_t want, const char *who)
 	}
 	if (aw) {
 		uint8_t f = 0;
+		if (mios_battery_temp_decic(&t) == 0 && t >= TORCH_MAX_DECIC) {
+			overheated = true;      /* the battery's NTC, when mi_therm55 reads it */
+			return EBUSY;
+		}
 		if (level == 0) {
 			(void)rd(AW_FLAGS1, &f);        /* stale flags cleared */
 			(void)rd(AW_FLAGS2, &f);

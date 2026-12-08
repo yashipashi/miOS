@@ -122,6 +122,7 @@ bsd/dev/mtk_scp.c			standard
 bsd/dev/mt6855_scp.c			standard
 bsd/dev/mtk_cam.c			standard
 bsd/dev/devonn_cam.c			standard
+bsd/dev/mt6855_thermal.c		standard
 bsd/dev/speaker_guard.c			standard
 bsd/dev/devonn_speaker.c		standard
 bsd/dev/devonn_haptic.c			standard

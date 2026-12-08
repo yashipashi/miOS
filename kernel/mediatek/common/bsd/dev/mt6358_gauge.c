@@ -365,10 +365,17 @@ mt6358_gauge_read(int32_t *percent_hundredths, int32_t *mv, int32_t *ma, bool *e
  * without a reading. The gauge's last current corrects it when there is one (1 mV a 100 mA, about 0.1 degree). It sleeps,
  * up to about 55 ms.
  */
+extern bool mt6855_scp_detect(void);                                    /* bsd/dev/mt6855_scp.c */
+extern int mt6855_therm_battery_decic(int32_t *out);                    /* bsd/dev/mt6855_thermal.c */
+
 int
 mios_battery_temp_decic(int32_t *out)
 {
 	int32_t ma = 0, counts;
+
+	if (mt6855_scp_detect()) {
+		return mt6855_therm_battery_decic(out);  /* devonn: the MT6375's BATON, no MT6358 */
+	}
 
 	lck_mtx_lock(&mtkbatt_lock);
 	if (mtkbatt_have && mtkbatt_last.current) {

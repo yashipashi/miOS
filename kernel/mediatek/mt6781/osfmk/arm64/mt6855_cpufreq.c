@@ -27,7 +27,9 @@
  * 6-7), as UIKit's and CoreAnimation's are. Outside a boost the preference is off, so a slow A78 never holds a UI
  * thread.
  *
- * There is no thermal input yet (the LVTS sensors are not brought up on MT6855; the MCUPM keeps its own limits).
+ * Thermal (8 Dec 2026): with mi_therm55=1, bsd/dev/mt6855_thermal.c reads the hottest LVTS sensor (LK sets LVTS up);
+ * once a second: >= 85 C one row slower for both domains, below 80 C one row back, >= 95 C (the firmware's TTJ) the
+ * slowest row. Without a reading nothing changes (the MCUPM keeps its own limits either way).
  * Boot-args: mi_cpufreqhw=0 (never write the domains), 1 (governor, default), 2 (both domains at the ceiling, no
  * governor); mi_cpufreqhw_ll=MHz / mi_cpufreqhw_big=MHz ceilings (default: the fastest row);
  * mi_cpufreqhw_boost_ms=N (0: no boost).
@@ -63,6 +65,10 @@ static bool gGov;
 static uint16_t gMhz[NDOM][NROWS];
 static int gRows[NDOM];
 static int gCap[NDOM];                  /* ceiling row (smaller = faster) */
+static int gTherm[NDOM];                /* rows added to the ceiling for the temperature */
+static int32_t gThermMc = INT32_MIN;
+static uint64_t gThermAt, gThermrows;
+extern int mt6855_therm_soc_max_mc(int32_t *out);                       /* bsd/dev/mt6855_thermal.c */
 static int gIdx[NDOM];
 static int gDown[NDOM];
 static unsigned gBusy[NDOM];
@@ -115,11 +121,18 @@ domain_busy(int d)
 	return best;
 }
 
+static int
+eff_cap(int d)
+{
+	int c = gCap[d] + gTherm[d];
+	return c >= gRows[d] ? gRows[d] - 1 : c;
+}
+
 static void
 set_row(int d, int r)
 {
-	if (r < gCap[d]) {
-		r = gCap[d];
+	if (r < eff_cap(d)) {
+		r = eff_cap(d);
 	}
 	if (r >= gRows[d]) {
 		r = gRows[d] - 1;
@@ -131,14 +144,44 @@ set_row(int d, int r)
 	}
 }
 
+/* once a second: the thermal ceiling (see the top); under the lock */
+static void
+therm_step(uint64_t now, int32_t mc, bool have)
+{
+	uint64_t sec;
+	nanoseconds_to_absolutetime(NSEC_PER_SEC, &sec);
+	if (!have || now - gThermAt < sec) {
+		return;
+	}
+	gThermAt = now;
+	gThermMc = mc;
+	for (int d = 0; d < NDOM; d++) {
+		int before = gTherm[d], room = gRows[d] - 1 - gCap[d];
+		if (mc >= 95000) {
+			gTherm[d] = room;
+		} else if (mc >= 85000 && gTherm[d] < room) {
+			gTherm[d]++;
+		} else if (mc < 80000 && gTherm[d] > 0) {
+			gTherm[d]--;
+		}
+		if (gTherm[d] != before) {
+			gThermrows++;
+			printf("CPUFREQ-HW: %s ceiling %u MHz for %d.%d C\n", kName[d], gMhz[d][eff_cap(d)], mc / 1000, mc % 1000 / 100);
+		}
+	}
+}
+
 static void
 gov_tick(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 {
 	bool again, slow = false;
+	int32_t mc = 0;
+	bool have = mt6855_therm_soc_max_mc(&mc) == 0;
 	lck_mtx_lock(&mt6855_cpufreq_lock);
 	if (gGov) {
 		gSamples++;
 		uint64_t now = mach_absolute_time();
+		therm_step(now, mc, have);
 		bool boost = now < gBoostUntil;
 		gBoosts += boost && !gBoosting;
 		if (boost != gBoosting) {
@@ -149,7 +192,7 @@ gov_tick(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 			gBusy[d] = domain_busy(d);
 			int t;
 			if (boost || gBusy[d] >= 800) {
-				t = gCap[d];
+				t = eff_cap(d);
 			} else {
 				t = row_for_mhz(d, gMhz[d][gIdx[d]] * gBusy[d] / 500);
 			}
@@ -282,10 +325,11 @@ mt6855_cpufreq_status(char *s, size_t len)
 {
 	lck_mtx_lock(&mt6855_cpufreq_lock);
 	snprintf(s, len, "%s; ll %u MHz busy %u%%; big %u MHz busy %u%%; boosted %d, boosts %llu, signals %llu, "
-	    "samples %llu, writes %llu, fast 0x%llx", gWhy,
+	    "samples %llu, writes %llu, fast 0x%llx; soc %d mC, thermal rows %d/%d (%llu changes)", gWhy,
 	    gRows[DOM_LL] && gIdx[DOM_LL] >= 0 ? gMhz[DOM_LL][gIdx[DOM_LL]] : 0, gBusy[DOM_LL] / 10,
 	    gRows[DOM_BIG] && gIdx[DOM_BIG] >= 0 ? gMhz[DOM_BIG][gIdx[DOM_BIG]] : 0, gBusy[DOM_BIG] / 10,
-	    gBoosting, gBoosts, gSignals, gSamples, gWrites, sched_mios_fast_cpus);
+	    gBoosting, gBoosts, gSignals, gSamples, gWrites, sched_mios_fast_cpus, gThermMc, gTherm[DOM_LL], gTherm[DOM_BIG],
+	    gThermrows);
 	lck_mtx_unlock(&mt6855_cpufreq_lock);
 }
 #endif /* ARM64_BOARD_CONFIG_MT6781 */

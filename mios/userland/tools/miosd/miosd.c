@@ -23,8 +23,12 @@
  * mode as the notification state; miosd copies it into sysctl
  * kern.mios_lowpower (iokit/Kernel/arm/BQ27Z561Battery.cpp: GPU ceiling, panel
  * copy duty), at start and on every change, link device or not.
+ *
+ * Log store cap: 10 minutes after start and then hourly, logtrim.h keeps /private/var/db/diagnostics' trace files
+ * under 600 MB (down to 400 MB, oldest first).
  */
 #include <dirent.h>
+#include <stdarg.h>
 #include <dispatch/dispatch.h>
 #include <notify.h>
 #include <sys/sysctl.h>
@@ -375,6 +379,33 @@ command_thread(void *arg)
     return NULL;
 }
 
+static void say(const char *fmt, ...);
+
+static void
+logtrim_say(const char *fmt, ...)
+{
+    char buf[300];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    say("%s", buf);
+}
+
+#include "logtrim.h"
+
+static void *
+logtrim_thread(void *arg)
+{
+    (void)arg;
+    sleep(600);
+    for (;;) {
+        logtrim_run(logtrim_say);
+        sleep(3600);
+    }
+    return NULL;
+}
+
 int
 main(void)
 {
@@ -399,6 +430,9 @@ main(void)
     say("miosd: ready (pid %d), low power mode bridge on %s\n", getpid(), LPM_NOTIFY);
     pthread_t t;
     if (pthread_create(&t, NULL, autorun, NULL) == 0) {
+        pthread_detach(t);
+    }
+    if (pthread_create(&t, NULL, logtrim_thread, NULL) == 0) {
         pthread_detach(t);
     }
     char line[600];

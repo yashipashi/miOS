@@ -298,7 +298,8 @@ extern void mt6631_wifi_link(const char *args, char *out, size_t outLen);      /
 extern void mtk_bt_link(const char *args, char *out, size_t outLen);           /* bsd/dev/mtk_bt.c */
 extern void mtk_torch_link(const char *args, char *out, size_t outLen);        /* bsd/dev/mtk_torch.c */
 extern void mt6855_md_link(const char *args, char *out, size_t outLen);        /* bsd/dev/mt6855_ccci.c */
-extern void mtk_cam_link(const char *args, char *out, size_t outLen);          /* bsd/dev/mtk_cam.c */
+extern void mtk_cam_link(const char *args, char *out, size_t outLen);
+extern void mt6855_therm_link(const char *args, char *out, size_t outLen);    /* bsd/dev/mt6855_thermal.c */          /* bsd/dev/mtk_cam.c */
 extern bool mios_hid_test_wake_tap(void);
 extern bool mios_hid_test_swipe(int x0, int y0, int x1, int y1, unsigned milliseconds);
 extern void mios_touch_link(char *out, size_t len);                           /* iokit/Kernel/arm/hid/ILI7807S.cpp */
@@ -1798,6 +1799,10 @@ vl_command(void)
 		static char torch_reply[256];
 		mtk_torch_link(rest, torch_reply, sizeof(torch_reply));
 		vl_reply("%s", torch_reply);
+	} else if (IS("therm")) {
+		static char therm_reply[1024];
+		mt6855_therm_link(rest, therm_reply, sizeof(therm_reply));
+		vl_reply("%s", therm_reply);
 	} else if (IS("cam")) {
 		static char cam_reply[2048];
 		mtk_cam_link(rest, cam_reply, sizeof(cam_reply));

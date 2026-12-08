@@ -39,6 +39,7 @@
 extern "C" void mt6855_cpufreq_start(void);                 /* osfmk/arm64/mt6855_cpufreq.c */
 extern "C" void mtk_scp_start(void);                        /* bsd/dev/mtk_scp.c: the sensor hub, mt6855_scp.c here */
 extern "C" void mtk_cam_start(void);                        /* bsd/dev/mtk_cam.c: the cameras, devonn_cam.c here */
+extern "C" void mt6855_therm_start(void);                   /* bsd/dev/mt6855_thermal.c: temperatures (mi_therm55) */
 extern "C" void mtk_torch_start(void);                      /* bsd/dev/mtk_torch.c: the flash LED as a torch (AW36515 here) */
 extern "C" void mt6855_cpufreq_status(char *s, size_t len);
 
@@ -220,6 +221,7 @@ MTKSpmi::start(IOService *provider)
 	mt6855_cpufreq_start();         /* CPU frequency (cpufreq-hw): MT6855 only, as this driver is */
 	mtk_scp_start();                /* the sensor hub on the SCP (mi_sensor_steps; MTKPwrap starts it on the MT6781) */
 	mtk_cam_start();                /* the cameras (mi_cam_steps; MTKPwrap starts them on the MT6781) */
+	mt6855_therm_start();           /* temperatures, read only (mi_therm55) */
 	mtk_torch_start();              /* the torch (mi_torch_steps; mtk_audio.c starts it on the MT6781) */
 	return true;
 }

@@ -161,6 +161,7 @@ enum {
  * Boot-arg mi_fb_native=1 presents the real panel size instead; mi_fb_letterbox
  * scales the whole of it onto the panel under a black strip (MiOSLetterbox.h).
  */
+static uint32_t mios_ovl_el_stride = 4;        /* OVL ext layer address stride; MT6855: 0x10 (AppleCLCD::start) */
 #define MIOS_FB_LOGICAL_W              1125
 #define MIOS_FB_LOGICAL_H              2436
 #define MIOS_FB_FORMAT_BGRA            0x42475241
@@ -306,6 +307,7 @@ public:
 	uint32_t      fHzIdleMs;      /* mi_panel_idle: auto mode back to 60 Hz after this long without a swap */
 	uint32_t      fHzSeq;         /* mi_panel_seq / "disp hz seq N": where the porch goes relative to the commands */
 	bool panelSetHz(uint32_t hz);
+	bool panelSetHz55(uint32_t hz);         /* MT6855: the porch alone */
 	void hzPolicy(void);
 	/* 0191 brightness and color matrix (see the top) */
 	IOMemoryMap  *fCcorrMap;
@@ -342,7 +344,10 @@ public:
 	IOReturn setProperties(OSObject *properties) APPLE_KEXT_OVERRIDE;
 	int           fScanOvl;       /* OVL of LK's layer (0/1), -1 = not found */
 	uint32_t      fScanAddrReg, fScanPitchReg, fScanPitchMsbReg;
-	uint32_t      fLkAddr, fLkPitch, fLkPitchMsb;
+	uint32_t      fLkAddr, fLkPitch, fLkPitchMsb, fLkAddrMsb;
+	uint32_t      fScanAddrMsbReg;        /* MT6855: the layer's address bits 35:32 (0 = none) */
+	bool          fSoc55;                 /* /arm-io/disp0 display-soc = "mt6855": that SoC's display table */
+	bool          fHzSynced;              /* MT6855: fPanelHz read from DSI0's VFP once (LK may leave 120 Hz) */
 	char          fScanLayer[16];
 	bool          fScanOn;        /* allowed */
 	bool          fScanLive;      /* the last frame shown was scanned out (not copied) */
@@ -351,7 +356,7 @@ public:
 
 	/* what LK's layer reads (fScanLock): now, and from the next frame end */
 	struct Target {
-		uint32_t      addr, pitch, pitchMsb;
+		uint32_t      addr, pitch, pitchMsb, addrMsb;
 		int           buf;            /* panel buffer 0/1, -1 = an IOSurface (scanout) */
 		MiOSSurface *surface;        /* retained while the layer may read it */
 		uint32_t      swap;           /* the swap whose surface the layer reads (scanout), 0 = a panel buffer */
@@ -475,6 +480,15 @@ AppleCLCD::start(IOService *provider)
 	if (!IOService::start(provider)) {
 		return false;
 	}
+	{
+		const OSData *soc = OSDynamicCast(OSData, provider->getProperty("display-soc"));
+		fSoc55 = soc != NULL && soc->getLength() >= 6 && strncmp((const char *)soc->getBytesNoCopy(), "mt6855", 6) == 0;
+		if (fSoc55) {
+			extern uint64_t mios_surface_dma_mask;                /* MiOSSurface.cpp */
+			mios_ovl_el_stride = 0x10;
+			mios_surface_dma_mask = 0x00000003ffffc000ull;        /* OVL addresses are 36 bits (ADDR_MSB) */
+		}
+	}
 	PE_current_console(&video);
 	fPhys = video.v_baseAddr;
 	fWidth = (uint32_t)video.v_width;
@@ -496,7 +510,7 @@ AppleCLCD::start(IOService *provider)
 	fOffY = (int32_t)(fLogicalH - fHeight) / 2;
 	uint32_t lb = 0;
 	PE_parse_boot_argn("mi_fb_letterbox", &lb, sizeof(lb));
-	fRszArg = mios_rsz_mode();
+	fRszArg = fSoc55 ? 0 : mios_rsz_mode();      /* MT6855: RSZ0 sits before OVL0, MT6781's rewrite does not apply */
 	if (lb == 0 && fRszArg >= 2) {
 		lb = 1;                 /* frames the resizer cannot take are scaled on the CPU to the same picture */
 	}
@@ -1398,7 +1412,10 @@ AppleCLCD::present(const uint8_t *rec, bool force, uint64_t jobs)
 #define OVL_EL_SRC_SIZE(k)      (0x338 + 0x20 * (k))
 #define OVL_EL_PITCH_MSB(k)     (0x340 + 0x20 * (k))
 #define OVL_EL_PITCH(k)         (0x344 + 0x20 * (k))
-#define OVL_EL_ADDR(k)          (0xfb0 + 4 * (k))
+#define OVL_EL_ADDR(k)          (0xfb0 + mios_ovl_el_stride * (k))
+#define OVL_L_ADDR_MSB(n)       (0xf4c + 0x20 * (n))    /* MT6855 only: address bits 35:32 */
+#define OVL_EL_ADDR_MSB(k)      (0xfbc + 0x10 * (k))
+#define MMSYS_CG_CON1           0x110                   /* MT6855: bit 12 OVL1_2L */
 #define LARB_NON_SEC_CON(p)     (0x380 + 4 * (p))       /* bit 0: port translated by the M4U (inferred) */
 #define OVL_INTEN               0x004
 #define OVL_INTSTA              0x008   /* write 0 to a bit to clear it */
@@ -1524,6 +1541,9 @@ mios_fb_panic_show(void)
 			fb->rszPipe(false);
 		}
 		vm_offset_t base = fb->fDisp[fb->fScanOvl];
+		if (fb->fScanAddrMsbReg != 0) {
+			disp_wr(base, fb->fScanAddrMsbReg, fb->fLkAddrMsb);
+		}
 		disp_wr(base, fb->fScanPitchMsbReg, fb->fLkPitchMsb);
 		disp_wr(base, fb->fScanPitchReg, fb->fLkPitch);
 		disp_wr(base, fb->fScanAddrReg, fb->fLkAddr);
@@ -1553,18 +1573,26 @@ AppleCLCD::dispMap(void)
 {
 	static const uint64_t pa[10] = { DISP_OVL0_PA, DISP_OVL0_2L_PA, SMI_LARB0_PA, SMI_LARB1_PA, DISP_DSI0_PA, DISP_CCORR0_PA,
 		DISP_MMSYS_PA, DISP_MUTEX_PA, DISP_RDMA0_PA, DISP_RSZ0_PA };
+	/*
+	 * MT6855 (mios/research/mt6855-display-scanout.md): OVL0, OVL1_2L (in OVL0_2L's place), larb0/1, and MMSYS for
+	 * the clock gates, DSI0 (0x14017000: the refresh rate only, VFP_NL; no DCS); CCORR0 0x1400a000 stays unmapped.
+	 */
+	static const uint64_t pa55[10] = { 0x14002000ull, 0x14004000ull, 0x14021000ull, 0x14022000ull, 0x14017000ull, 0,
+		DISP_MMSYS_PA, 0, 0, 0 };
+	const uint64_t *p = fSoc55 ? pa55 : pa;
+	int need = fSoc55 ? 4 : 6;
 	if (!mios_fb_pipe()) {
 		return false;
 	}
-	for (int i = 0; i < (fRszArg != 0 ? 10 : 6); i++) {
-		if (fDispMap[i] != NULL) {
+	for (int i = 0; i < (fSoc55 ? 7 : fRszArg != 0 ? 10 : 6); i++) {
+		if (fDispMap[i] != NULL || p[i] == 0) {
 			continue;
 		}
-		IOMemoryDescriptor *md = IOMemoryDescriptor::withPhysicalAddress(pa[i], 0x1000, kIODirectionInOut);
+		IOMemoryDescriptor *md = IOMemoryDescriptor::withPhysicalAddress(p[i], 0x1000, kIODirectionInOut);
 		fDispMap[i] = md != NULL ? md->map(kIOMapInhibitCache) : NULL;
 		OSSafeReleaseNULL(md);
 		if (fDispMap[i] == NULL) {
-			if (i < 6) {
+			if (i < need) {
 				return false;
 			}
 			continue;               /* mi_fb_rsz's blocks: their users check fDisp[] */
@@ -1574,9 +1602,33 @@ AppleCLCD::dispMap(void)
 	return true;
 }
 
+/* MT6855: OVL o's clock is on in MMSYS (reading a gated block hangs the bus); MT6781: always true here */
+static bool
+mios_ovl_clocked(bool soc55, vm_offset_t mmsys, int o)
+{
+	if (!soc55) {
+		return true;
+	}
+	if (mmsys == 0) {
+		return false;
+	}
+	return o == 0 ? !(disp_rd(mmsys, MMSYS_CG_CON0) & (1u << 1)) : !(disp_rd(mmsys, MMSYS_CG_CON1) & (1u << 12));
+}
+
+/* a layer's 64-bit address: MT6855 keeps bits 35:32 in its own register */
+static uint64_t
+mios_layer_addr(bool soc55, vm_offset_t b, bool ext, int n)
+{
+	uint64_t a = disp_rd(b, ext ? OVL_EL_ADDR(n) : OVL_L_ADDR(n));
+	if (soc55) {
+		a |= (uint64_t)(disp_rd(b, ext ? OVL_EL_ADDR_MSB(n) : OVL_L_ADDR_MSB(n)) & 0xf) << 32;
+	}
+	return a;
+}
+
 /*
  * The enabled OVL layer that scans the panel memory (LK's three buffers): OVL0 layers 0-3, its ext layers
- * 0-2, OVL0_2L layers 0-1. Read only.
+ * 0-2, OVL0_2L layers 0-1 (MT6855: OVL1_2L). Read only.
  */
 bool
 AppleCLCD::findLKLayer(char **out, char *end)
@@ -1589,26 +1641,28 @@ AppleCLCD::findLKLayer(char **out, char *end)
 	}
 	for (int o = 0; o < 2; o++) {
 		vm_offset_t b = fDisp[o];
-		if (!(disp_rd(b, OVL_EN) & 1)) {
+		if (!mios_ovl_clocked(fSoc55, fDisp[D_MMSYS], o) || !(disp_rd(b, OVL_EN) & 1)) {
 			continue;
 		}
 		for (int n = 0; n < (o ? 2 : 4); n++) {
-			uint32_t addr = disp_rd(b, OVL_L_ADDR(n));
+			uint64_t addr = mios_layer_addr(fSoc55, b, false, n);
 			if ((disp_rd(b, OVL_SRC_CON) & (1u << n)) && addr >= lo && addr < hi && (addr == lo || !exact)) {
 				exact = addr == lo;
 				fScanOvl = o;
 				fScanAddrReg = OVL_L_ADDR(n);
+				fScanAddrMsbReg = fSoc55 ? OVL_L_ADDR_MSB(n) : 0;
 				fScanPitchReg = OVL_L_PITCH(n);
 				fScanPitchMsbReg = OVL_L_PITCH_MSB(n);
-				snprintf(fScanLayer, sizeof(fScanLayer), "%s L%d", o ? "OVL0_2L" : "OVL0", n);
+				snprintf(fScanLayer, sizeof(fScanLayer), "%s L%d", o ? (fSoc55 ? "OVL1_2L" : "OVL0_2L") : "OVL0", n);
 			}
 		}
 		for (int k = 0; o == 0 && k < 3; k++) {
-			uint32_t addr = disp_rd(b, OVL_EL_ADDR(k));
+			uint64_t addr = mios_layer_addr(fSoc55, b, true, k);
 			if ((disp_rd(b, OVL_DATAPATH_EXT_CON) & (1u << k)) && addr >= lo && addr < hi && (addr == lo || !exact)) {
 				exact = addr == lo;
 				fScanOvl = o;
 				fScanAddrReg = OVL_EL_ADDR(k);
+				fScanAddrMsbReg = fSoc55 ? OVL_EL_ADDR_MSB(k) : 0;
 				fScanPitchReg = OVL_EL_PITCH(k);
 				fScanPitchMsbReg = OVL_EL_PITCH_MSB(k);
 				snprintf(fScanLayer, sizeof(fScanLayer), "OVL0 EL%d", k);
@@ -1621,12 +1675,14 @@ AppleCLCD::findLKLayer(char **out, char *end)
 	}
 	vm_offset_t b = fDisp[fScanOvl];
 	fLkAddr = disp_rd(b, fScanAddrReg);
+	fLkAddrMsb = fScanAddrMsbReg != 0 ? disp_rd(b, fScanAddrMsbReg) : 0;
 	fLkPitch = disp_rd(b, fScanPitchReg);
 	fLkPitchMsb = disp_rd(b, fScanPitchMsbReg);
 	mios_fb_panic_hook = mios_fb_panic_show;      /* from now on the layer may read something else */
-	/* OVL0 reads through SMI larb0 ports 1-2, OVL0_2L through larb1 ports 0-1 */
+	/* OVL0 reads through SMI larb0 ports 1-2, OVL0_2L through larb1 ports 0-1 (MT6855's OVL1_2L: larb1 ports 1-2) */
 	vm_offset_t larb = fDisp[fScanOvl ? 3 : 2];
-	uint32_t p0 = disp_rd(larb, LARB_NON_SEC_CON(fScanOvl ? 0 : 1)), p1 = disp_rd(larb, LARB_NON_SEC_CON(fScanOvl ? 1 : 2));
+	int lp = fScanOvl && !fSoc55 ? 0 : 1;
+	uint32_t p0 = disp_rd(larb, LARB_NON_SEC_CON(lp)), p1 = disp_rd(larb, LARB_NON_SEC_CON(lp + 1));
 	disp_say(out, end, "LK layer %s: addr 0x%08x pitch 0x%08x (msb 0x%x), larb ports 0x%08x 0x%08x%s\n", fScanLayer,
 	    fLkAddr, fLkPitch, fLkPitchMsb, p0, p1, ((p0 | p1) & 1) ? " (bit 0 set: may go through the M4U!)" : "");
 	return true;
@@ -1664,8 +1720,8 @@ AppleCLCD::scanout(const uint8_t *rec)
 	} else {
 		IOByteCount len = 0;
 		pa = s->memory->getPhysicalSegment(0, &len, kIOMemoryMapperNone);
-		if (pa == 0 || len < s->allocSize || pa + s->allocSize > (1ull << 32)) {
-			why = "memory not one range below 4 GiB";
+		if (pa == 0 || len < s->allocSize || pa + s->allocSize > (fSoc55 ? (1ull << 34) : (1ull << 32))) {
+			why = fSoc55 ? "memory not one range below 16 GiB" : "memory not one range below 4 GiB";
 		}
 	}
 	if (why == NULL && fScanOvl < 0 && !findLKLayer(NULL, NULL)) {
@@ -1689,7 +1745,9 @@ AppleCLCD::scanout(const uint8_t *rec)
 	mios_surface_before_device_read(s);    /* CPU-drawn pixels out of the caches */
 	Target t;
 	t.rsz = rsz;
-	t.addr = (uint32_t)(pa + s->offset + (rsz ? 0 : (uint64_t)fOffY * s->bytesPerRow + (uint64_t)fOffX * 4));
+	uint64_t at = pa + s->offset + (rsz ? 0 : (uint64_t)fOffY * s->bytesPerRow + (uint64_t)fOffX * 4);
+	t.addr = (uint32_t)at;
+	t.addrMsb = (uint32_t)(at >> 32);
 	t.pitchMsb = (fLkPitchMsb & ~0xfu) | ((s->bytesPerRow >> 16) & 0xf);
 	t.pitch = (fLkPitch & ~0xffffu) | (s->bytesPerRow & 0xffff);
 	t.buf = -1;
@@ -1980,6 +2038,7 @@ AppleCLCD::bufTarget(int buf)
 {
 	Target t;
 	t.addr = (uint32_t)fBufPA[buf];
+	t.addrMsb = (uint32_t)(fBufPA[buf] >> 32);
 	t.pitch = fLkPitch;
 	t.pitchMsb = fLkPitchMsb;
 	t.buf = buf;
@@ -2004,6 +2063,9 @@ AppleCLCD::layerWrite(const Target &t)
 		IOLog("FB: rsz: %s (block %u offset 0x%x)\n", fRszWhy, fRszBad >> 16, fRszBad & 0xffff);
 	}
 	vm_offset_t base = fDisp[fScanOvl];
+	if (fScanAddrMsbReg != 0) {
+		disp_wr(base, fScanAddrMsbReg, t.addrMsb);      /* MT6855: the high bits first (all latch at the frame start) */
+	}
 	disp_wr(base, fScanPitchMsbReg, t.pitchMsb);
 	disp_wr(base, fScanPitchReg, t.pitch);
 	disp_wr(base, fScanAddrReg, t.addr);
@@ -2133,18 +2195,18 @@ AppleCLCD::layerReads(uint64_t lo, uint64_t hi)
 {
 	for (int o = 0; o < 2; o++) {
 		vm_offset_t b = fDisp[o];
-		if (!(disp_rd(b, OVL_EN) & 1)) {
+		if (!mios_ovl_clocked(fSoc55, fDisp[D_MMSYS], o) || !(disp_rd(b, OVL_EN) & 1)) {
 			continue;
 		}
 		for (int n = 0; n < (o ? 2 : 4); n++) {
-			uint32_t addr = disp_rd(b, OVL_L_ADDR(n));
+			uint64_t addr = mios_layer_addr(fSoc55, b, false, n);
 			if ((disp_rd(b, OVL_SRC_CON) & (1u << n)) && addr >= lo && addr < hi &&
 			    !(o == fScanOvl && OVL_L_ADDR(n) == fScanAddrReg)) {
 				return true;
 			}
 		}
 		for (int k = 0; o == 0 && k < 3; k++) {
-			uint32_t addr = disp_rd(b, OVL_EL_ADDR(k));
+			uint64_t addr = mios_layer_addr(fSoc55, b, true, k);
 			if ((disp_rd(b, OVL_DATAPATH_EXT_CON) & (1u << k)) && addr >= lo && addr < hi &&
 			    !(o == fScanOvl && OVL_EL_ADDR(k) == fScanAddrReg)) {
 				return true;
@@ -2169,9 +2231,12 @@ AppleCLCD::layerReads(uint64_t lo, uint64_t hi)
 bool
 AppleCLCD::panelSetHz(uint32_t hz)
 {
-	if (!dispMap()) {
+	if (!dispMap() || fDisp[4] == 0) {
 		fHzWhy = "display registers not mappable";
 		return false;
+	}
+	if (fSoc55) {
+		return panelSetHz55(hz);
 	}
 	vm_offset_t d = fDisp[4];
 	if (fDcsInFlight) {             /* 0191: a brightness write still waiting for its blanking */
@@ -2268,10 +2333,81 @@ AppleCLCD::panelSetHz(uint32_t hz)
 	return true;
 }
 
+/*
+ * MT6855 (devonn's 120 Hz video-mode panels, Motorola dsi-panel-mot-tianma-icnl9922-649-fhdp-dphy-vdo-120hz): one pixel
+ * clock (341.136 MHz, htotal 1150) for 60/90/120 Hz, the vertical front porch alone sets the rate (2500/850/38 lines;
+ * VSA 2, VBP 32); no panel command (the driver's dfps tables are under #if 0). The porch is written right after a
+ * frame starts, as panelSetHz does on the realme. DSI0's register layout is MT6781's (mt6855-display-scanout.md 1c).
+ */
+#define PANEL55_VFP_60          2500
+#define PANEL55_VFP_90          850
+#define PANEL55_VFP_120         38
+#define MMSYS_CG_DSI0           (1u << 29)
+
+bool
+AppleCLCD::panelSetHz55(uint32_t hz)
+{
+	vm_offset_t d = fDisp[4];
+	if (fDisp[D_MMSYS] == 0 || (disp_rd(fDisp[D_MMSYS], MMSYS_CG_CON0) & MMSYS_CG_DSI0)) {
+		fHzWhy = "DSI0 clock gated";
+		return false;
+	}
+	uint32_t vfp = disp_rd(d, DSI_VFP_NL);
+	if ((disp_rd(d, DSI_MODE_CTRL) & 3) == 0) {
+		fHzWhy = "DSI not in video mode";
+		return false;
+	}
+	if (vfp != PANEL55_VFP_60 && vfp != PANEL55_VFP_90 && vfp != PANEL55_VFP_120) {
+		fHzWhy = "unknown panel timing (VFP not 2500 / 850 / 38)";
+		IOLog("FB: panel VFP %u: not one of this panel's modes, refresh left alone\n", vfp);
+		return false;
+	}
+	uint32_t newVfp = hz == 120 ? PANEL55_VFP_120 : PANEL55_VFP_60;
+	bool applied;
+	uint64_t frame2, sofDelay, t;
+	nanoseconds_to_absolutetime(40 * NSEC_PER_MSEC, &frame2);
+	uint32_t lines = vfp + 2 + 32;                  /* VFP + VSA + VBP: the OVL frame end to the DSI's next start */
+	nanoseconds_to_absolutetime((uint64_t)lines * 1150ull * 1000000ull / 341136ull + 500000ull, &sofDelay);
+	if (fVblankOvl >= 0 && (t = vblankPoll(frame2, NULL, &applied)) != 0) {
+		while (mach_absolute_time() < t + sofDelay) {           /* into the next frame's active area */
+			IODelay(20);
+		}
+	} else {
+		fHzWhy = "no frame end to time the porch by";
+		return false;
+	}
+	disp_wr(d, DSI_VFP_NL, newVfp);
+	if (disp_rd(d, DSI_VFP_NL) != newVfp) {
+		fHzWhy = "VFP did not take its value";
+		return false;
+	}
+	fPanelHz = hz;
+	fTickUs = hz == 120 ? 8333 : MIOS_FB_VSYNC_US;
+	if (fFlipReady && !vblankCalibrate(NULL, NULL)) {
+		fFlipReady = false;
+		fFlipWhy = "no frame end after the refresh switch";
+	}
+	fHzSwitches++;
+	IOLog("FB: panel %u Hz, VFP %u -> %u (frame %llu us)\n", hz, vfp, newVfp, fPeriod ? absUsFB(fPeriod) : 0);
+	return true;
+}
+
 /* 0189, vsync tick: the auto policy and a pending switch. */
 void
 AppleCLCD::hzPolicy(void)
 {
+	if (fSoc55 && !fHzSynced && fFlipReady && fDisp[4] != 0 && fDisp[D_MMSYS] != 0) {
+		fHzSynced = true;
+		if (!(disp_rd(fDisp[D_MMSYS], MMSYS_CG_CON0) & (1u << 29))) {
+			uint32_t vfp = disp_rd(fDisp[4], DSI_VFP_NL);
+			uint32_t hz = vfp == 38 ? 120 : vfp == 850 ? 90 : vfp == 2500 ? 60 : 0;
+			IOLog("FB: panel VFP %u as LK left it: %s%u Hz\n", vfp, hz ? "" : "unknown, taken as ", hz ? hz : 60);
+			if (hz == 120 || hz == 90) {
+				fPanelHz = hz;
+				fTickUs = hz == 120 ? 8333 : 11111;
+			}
+		}
+	}
 	uint32_t want = fHzWant;
 	if (fHzMode == 1 && fPanelHz == 120 && want == 0) {
 		uint64_t idle;
@@ -2307,8 +2443,8 @@ AppleCLCD::hzPolicy(void)
 bool
 AppleCLCD::dsiSendDcs(const uint8_t *b, uint32_t n, bool vbp, bool wait)
 {
-	if (!dispMap() || n == 0 || n > 4) {
-		return false;
+	if (!dispMap() || fSoc55 || n == 0 || n > 4) {
+		return false;           /* MT6855: DSI0 is not mapped (another panel, another block) */
 	}
 	vm_offset_t d = fDisp[4];
 	if (fDcsInFlight) {
@@ -2422,9 +2558,9 @@ AppleCLCD::lightTick(void)
 	if (bl == 0xffffffffu && !matrix) {
 		return;
 	}
-	if (!dispMap()) {
+	if (!dispMap() || fSoc55) {
 		/*
-		 * mi_fb_pipe=0: no DSI, so no DCS 51. With mi_bl=1 the level goes to the LED driver's brightness
+		 * mi_fb_pipe=0 or MT6855: no DSI, so no DCS 51. With mi_bl=1 the level goes to the LED driver's brightness
 		 * register instead (the off stays with mios_devonn_backlight_sleep); otherwise the display off is
 		 * the software fade to black only.
 		 */
@@ -2809,6 +2945,9 @@ AppleCLCD::oneLayer(bool on, char **out, char *end)
 	disp_say(out, end, "LK's layer pitch 0x%x\n", fLkPitch & 0xffff);
 	for (int o = 0; o < 2; o++) {
 		vm_offset_t b = fDisp[o];
+		if (!mios_ovl_clocked(fSoc55, fDisp[D_MMSYS], o)) {
+			continue;
+		}
 		uint32_t con = disp_rd(b, OVL_SRC_CON), off = 0;
 		if (!on) {
 			if (fOneOff[o]) {
@@ -2822,7 +2961,7 @@ AppleCLCD::oneLayer(bool on, char **out, char *end)
 			continue;
 		}
 		for (int n = 0; n < (o ? 2 : 4); n++) {
-			uint32_t addr = disp_rd(b, OVL_L_ADDR(n));
+			uint64_t addr = mios_layer_addr(fSoc55, b, false, n);
 			if ((con & (1u << n)) && addr >= lo && addr < hi && !(o == fScanOvl && OVL_L_ADDR(n) == fScanAddrReg)) {
 				off |= 1u << n;
 			}
@@ -3034,6 +3173,10 @@ AppleCLCD::dispCommand(const char *args, char *out, size_t len)
 		} else {
 			for (int o = 0; o < 2; o++) {
 				vm_offset_t b = fDisp[o];
+				if (!mios_ovl_clocked(fSoc55, fDisp[D_MMSYS], o)) {
+					disp_say(&p, end, "%s: clock gated, not read\n", o ? "OVL1_2L" : "OVL0");
+					continue;
+				}
 				disp_say(&p, end, "%s: en 0x%08x roi 0x%08x src_con 0x%08x ext 0x%08x inten 0x%08x intsta 0x%08x "
 				    "addcon_dbg 0x%08x\n", o ? "OVL0_2L" : "OVL0", disp_rd(b, OVL_EN), disp_rd(b, OVL_ROI_SIZE),
 				    disp_rd(b, OVL_SRC_CON), disp_rd(b, OVL_DATAPATH_EXT_CON), disp_rd(b, OVL_INTEN), disp_rd(b, OVL_INTSTA),
@@ -3049,6 +3192,13 @@ AppleCLCD::dispCommand(const char *args, char *out, size_t len)
 					    disp_rd(b, OVL_EL_ADDR(k)));
 				}
 			}
+			if (fSoc55 && fScanAddrMsbReg != 0 && fScanOvl >= 0) {
+				disp_say(&p, end, "MT6855: LK's layer address high bits 0x%x, OVL0 EN bit 22 (shadow bypass) %u\n",
+				    disp_rd(fDisp[fScanOvl], fScanAddrMsbReg), (disp_rd(fDisp[0], OVL_EN) >> 22) & 1);
+			}
+			if (!mios_ovl_clocked(fSoc55, fDisp[D_MMSYS], 1)) {
+				disp_say(&p, end, "larb1: OVL1_2L gated, larbs not read\n");
+			} else
 			disp_say(&p, end, "larb0 ports 0-3: 0x%08x 0x%08x 0x%08x 0x%08x | larb1 ports 0-3: 0x%08x 0x%08x 0x%08x 0x%08x\n",
 			    disp_rd(fDisp[2], LARB_NON_SEC_CON(0)), disp_rd(fDisp[2], LARB_NON_SEC_CON(1)),
 			    disp_rd(fDisp[2], LARB_NON_SEC_CON(2)), disp_rd(fDisp[2], LARB_NON_SEC_CON(3)),

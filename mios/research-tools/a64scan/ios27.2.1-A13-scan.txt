@@ -1,0 +1,68 @@
+images: 4755, mappings: 73
+IMG      113 hard /usr/lib/dyld: [SB (v8.5) 1] [SHA512 (SHA512) 112]
+IMG        1 hard /usr/lib/system/libsystem_platform.dylib: [SB (v8.5) 1]
+IMG      991 hard /System/Library/Frameworks/JavaScriptCore.framework/JavaScriptCore: [FJCVTZS (v8.3 JSCVT) 991]
+IMG      171 hard /System/Library/PrivateFrameworks/WebCore.framework/WebCore: [FJCVTZS (v8.3 JSCVT) 139] [SMMLA/UMMLA/USMMLA (I8MM) 32]
+IMG      152 hard /usr/lib/libMobileGestalt.dylib: [SB (v8.5) 1] [SHA512 (SHA512) 117] [EOR3/BCAX (SHA3) 10] [XAR (SHA3) 24]
+IMG        2 hard /System/Library/Frameworks/AudioToolbox.framework/AudioCodecs: [LDAPUR/STLUR (v8.4 LRCPC2) 1] [EOR3/BCAX (SHA3) 1]
+IMG      191 hard /usr/lib/system/libcorecrypto.dylib: [SB (v8.5) 1] [SHA512 (SHA512) 122] [EOR3/BCAX (SHA3) 20] [XAR (SHA3) 48]
+IMG    13814 hard /System/Library/PrivateFrameworks/CMImaging.framework/CMImaging: [SMSTART/SMSTOP (SME) 71] [AMX (Apple matrix coprocessor) 13743]
+IMG    47166 hard /System/Library/PrivateFrameworks/AppleCV3D.framework/AppleCV3D: [SMSTART/SMSTOP (SME) 170] [AMX (Apple matrix coprocessor) 46996]
+IMG       13 hard /System/Library/PrivateFrameworks/HybridDatabase.framework/HybridDatabase: [BFDOT vector (BF16) 8] [BFCVTN (BF16) 5]
+IMG       39 hard /System/Library/PrivateFrameworks/MobileAssetDaemon.framework/MobileAssetDaemon: [SHA512 (SHA512) 5] [EOR3/BCAX (SHA3) 10] [XAR (SHA3) 24]
+IMG     1812 hard /System/Library/Frameworks/Accelerate.framework/Frameworks/vImage.framework/vImage: [SMSTART/SMSTOP (SME) 42] [AMX (Apple matrix coprocessor) 1770]
+IMG      228 hard /System/Library/Frameworks/Accelerate.framework/Frameworks/vecLib.framework/libSparseBLAS.dylib: [FCMLA vector (v8.3 FCMA) 228]
+IMG     8023 hard /System/Library/Frameworks/Accelerate.framework/Frameworks/vecLib.framework/libvDSP.dylib: [SMSTART/SMSTOP (SME) 53] [AMX (Apple matrix coprocessor) 7970]
+IMG   179218 hard /System/Library/Frameworks/Accelerate.framework/Frameworks/vecLib.framework/libBLAS.dylib: [FCMLA vector (v8.3 FCMA) 3156] [FCADD (v8.3 FCMA) 16239] [FCMLA by element (v8.3 FCMA) 5642] [SMSTART/SMSTOP (SME) 500] [AMX (Apple matrix coprocessor) 153681]
+IMG    61679 hard /System/Library/Frameworks/Accelerate.framework/Frameworks/vecLib.framework/libBNNS.dylib: [BFCVT/BFCVTN/BFDOT/BFMMLA (BF16) 126] [BFCVTN (BF16) 1061] [SMSTART/SMSTOP (SME) 542] [AMX (Apple matrix coprocessor) 59950]
+IMG   109735 hard /System/Library/Frameworks/Accelerate.framework/Frameworks/vecLib.framework/libLAPACK.dylib: [SMSTART/SMSTOP (SME) 196] [AMX (Apple matrix coprocessor) 109539]
+IMG        4 hard /System/Library/Frameworks/ShazamKit.framework/ShazamKit: [FCMLA vector (v8.3 FCMA) 4]
+IMG    43406 hard /System/Library/PrivateFrameworks/AppC3D.framework/AppC3D: [SMSTART/SMSTOP (SME) 156] [AMX (Apple matrix coprocessor) 43250]
+IMG    37544 hard /System/Library/PrivateFrameworks/CorePhotogrammetry.framework/CorePhotogrammetry: [SMSTART/SMSTOP (SME) 134] [AMX (Apple matrix coprocessor) 37410]
+IMG    54320 hard /System/Library/PrivateFrameworks/Hands.framework/Hands: [SMSTART/SMSTOP (SME) 193] [AMX (Apple matrix coprocessor) 54127]
+IMG     8994 hard /System/Library/PrivateFrameworks/LearnedFeatures.framework/LearnedFeatures: [SMSTART/SMSTOP (SME) 63] [AMX (Apple matrix coprocessor) 8931]
+IMG    43398 hard /System/Library/PrivateFrameworks/ODT.framework/ODT: [SMSTART/SMSTOP (SME) 148] [AMX (Apple matrix coprocessor) 43250]
+IMG    37850 hard /System/Library/PrivateFrameworks/Recon3D.framework/Recon3D: [SMSTART/SMSTOP (SME) 148] [AMX (Apple matrix coprocessor) 37702]
+IMG    42346 hard /System/Library/PrivateFrameworks/SLOM.framework/SLOM: [SMSTART/SMSTOP (SME) 162] [AMX (Apple matrix coprocessor) 42184]
+IMG    28910 hard /System/Library/PrivateFrameworks/SLOMMapping.framework/SLOMMapping: [SMSTART/SMSTOP (SME) 85] [AMX (Apple matrix coprocessor) 28825]
+IMG    28844 hard /System/Library/PrivateFrameworks/SLOMOdometry.framework/SLOMOdometry: [SMSTART/SMSTOP (SME) 79] [AMX (Apple matrix coprocessor) 28765]
+IMG    43758 hard /System/Library/PrivateFrameworks/VisualMappingKit.framework/VisualMappingKit: [SMSTART/SMSTOP (SME) 162] [AMX (Apple matrix coprocessor) 43596]
+IMG      149 hard /System/Library/PrivateFrameworks/WebCore.framework/Frameworks/libwebrtc.dylib: [LDAPUR/STLUR (v8.4 LRCPC2) 2] [SHA512 (SHA512) 112] [EOR3/BCAX (SHA3) 35]
+IMG      168 hard /System/Library/VideoEncoders/AV1SW.videoencoder: [SMMLA/UMMLA/USMMLA (I8MM) 168]
+IMG       17 hard /usr/lib/libc++abi.dylib: [LDRAA/LDRAB writeback or out of range 17]
+IMG      191 hard /usr/lib/system/libcorecrypto_noasm.dylib: [SB (v8.5) 1] [SHA512 (SHA512) 122] [EOR3/BCAX (SHA3) 20] [XAR (SHA3) 48]
+IMG      191 hard /usr/lib/system/libcorecrypto_trace.dylib: [SB (v8.5) 1] [SHA512 (SHA512) 122] [EOR3/BCAX (SHA3) 20] [XAR (SHA3) 48]
+IMG       61 hard /usr/lib/system/libsystem_m.dylib: [LDRAA/LDRAB writeback or out of range 1] [FCMLA by element (v8.3 FCMA) 1] [LDAPUR/STLUR (v8.4 LRCPC2) 11] [EOR3/BCAX (SHA3) 3] [XAR (SHA3) 1] [BC.cond (v8.8 HBC) 26] [CPYF/CPY/SET (v8.8 MOPS) 18]
+instruction words scanned: 931979718 (3727.9 MB of code)
+== nop-ok      14316863
+       14316863  PAC hint (PACIASP/AUTIASP/PACIBSP/AUTIBSP/XPACLRI/*1716)
+== 1:1         34241737
+        6950851  RETAA/RETAB
+          14315  BRAAZ/BRABZ
+         252225  BLRAAZ/BLRABZ
+         849743  BRAA/BRAB
+        8408395  BLRAA/BLRAB
+       17765472  PACIx/PACDx/AUTIx/AUTDx/XPACx (register)
+            732  PACGA
+              4  LDRAA/LDRAB fits LDR/LDUR
+== trap              18
+             18  LDRAA/LDRAB writeback or out of range
+== isa            31792
+           1130  FJCVTZS (v8.3 JSCVT)
+           3388  FCMLA vector (v8.3 FCMA)
+          16239  FCADD (v8.3 FCMA)
+           5643  FCMLA by element (v8.3 FCMA)
+             14  LDAPUR/STLUR (v8.4 LRCPC2)
+              6  SB (v8.5)
+            126  BFCVT/BFCVTN/BFDOT/BFMMLA (BF16)
+              8  BFDOT vector (BF16)
+           1066  BFCVTN (BF16)
+            200  SMMLA/UMMLA/USMMLA (I8MM)
+            712  SHA512 (SHA512)
+            119  EOR3/BCAX (SHA3)
+            193  XAR (SHA3)
+             26  BC.cond (v8.8 HBC)
+             18  CPYF/CPY/SET (v8.8 MOPS)
+           2904  SMSTART/SMSTOP (SME)
+== apple         761689
+         761689  AMX (Apple matrix coprocessor)

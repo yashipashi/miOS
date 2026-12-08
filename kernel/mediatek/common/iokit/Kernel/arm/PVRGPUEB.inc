@@ -104,21 +104,39 @@ static bool gpueb_exchange_init(gpueb_mailbox &box, const gpueb_channel &ch, con
     return true;
 }
 
+/*
+ * The GPUFREQ status page, mapped once and kept: it used to be mapped and unmapped on every read, and each mapping
+ * of this page (inside an mi_mem4g hole, so inside XNU's managed range though never in its free list) printed the
+ * DEVELOPMENT "physical with managed page" warning with a backtrace: ~19k a boot on devonn (8 Dec 2026).
+ */
+static IOMemoryMap *gpueb_freq_map;
+static uint64_t gpueb_freq_map_pa;
+
 static bool gpueb_read_frequency(const gpueb_resources &r, gpueb_frequency_status &out)
 {
-    IOMemoryDescriptor *md =
-        IOMemoryDescriptor::withPhysicalAddress(r.freq_base, GPUEB_FREQ_STATUS_BYTES, kIODirectionIn);
-    IOMemoryMap *mapping = md ? md->createMappingInTask(
-                                    kernel_task, 0, kIOMapAnywhere | kIOMapReadOnly | kIOMapWriteCombineCache)
-                              : nullptr;
-    if (md)
-        md->release();
-    if (!mapping)
-        return false;
+    IOMemoryMap *mapping = __atomic_load_n(&gpueb_freq_map, __ATOMIC_ACQUIRE);
+    if (!mapping || gpueb_freq_map_pa != r.freq_base) {
+        IOMemoryDescriptor *md =
+            IOMemoryDescriptor::withPhysicalAddress(r.freq_base, GPUEB_FREQ_STATUS_BYTES, kIODirectionIn);
+        IOMemoryMap *fresh = md ? md->createMappingInTask(
+                                      kernel_task, 0, kIOMapAnywhere | kIOMapReadOnly | kIOMapWriteCombineCache)
+                                : nullptr;
+        if (md)
+            md->release();
+        if (!fresh)
+            return false;
+        IOMemoryMap *expected = mapping;
+        if (__atomic_compare_exchange_n(&gpueb_freq_map, &expected, fresh, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            gpueb_freq_map_pa = r.freq_base;    /* an old mapping of another base is kept: never released under a reader */
+            mapping = fresh;
+        } else {
+            fresh->release();               /* another reader mapped it first */
+            mapping = expected;
+        }
+    }
     const volatile uint32_t *status = (const volatile uint32_t *)mapping->getVirtualAddress();
     __builtin_arm_dsb(0xf);
     out = gpueb_sample_frequency(status);
-    mapping->release();
     return out.opps > 0 && out.power_control <= 1 && out.power_count >= 0;
 }
 static void gpueb_log_frequency(const char *phase, const gpueb_frequency_status &s)
@@ -325,6 +343,42 @@ extern "C" int pvrgpu_td_start(void)
         dev.running = true;
     IOLockUnlock(dev.lock);
     return ok ? 0 : -1;
+}
+
+/*
+ * The thermal ceiling (bsd/dev/mt6855_thermal.c): gpufreq_ipi.h CMD_SET_LIMIT (5) {target 0, limiter LIMIT_THERMAL_AP
+ * (2), ceiling = an OPP index (0 fastest), floor GPUPPM_KEEP_IDX (-3)}; ceiling GPUPPM_RESET_IDX (-2) lifts it. The
+ * firmware's own DVFS keeps running under the ceiling. level 0: none, 1: the middle OPP, 2: the slowest. Returns the
+ * OPP index set (-2 = lifted) or -1 when the firmware could not be asked.
+ */
+struct gpueb_limit_message {
+    uint32_t command, target, limiter;
+    int32_t ceiling, floor;
+    uint32_t padding[3];
+};
+
+extern "C" int pvrgpu_thermal_ceiling(int level)
+{
+    auto &dev = gpueb_td;
+    if (!dev.online)
+        return -1;
+    gpueb_frequency_status status = {};
+    if (!gpueb_read_frequency(dev.resources, status) || status.opps <= 0)
+        return -1;
+    int32_t ceiling = level <= 0 ? -2 : level == 1 ? status.opps / 2 : status.opps - 1;
+    gpueb_limit_message request = {5, 0, 2, ceiling, -3, {}}, reply = {};
+    IOLockLock(dev.lock);
+    bool ok = !dev.transport_lost && gpueb_exchange_init(dev.box, dev.resources.freq, request, reply, 10000);
+    if (!ok)
+        dev.transport_lost = true;
+    IOLockUnlock(dev.lock);
+    if (!ok || reply.command != 5) {
+        IOLog("GPUEB: thermal ceiling %d not taken (reply cmd %u)\n", ceiling, reply.command);
+        return -1;
+    }
+    IOLog("GPUEB: thermal ceiling %s (OPP %d of %d)\n", level <= 0 ? "lifted" : level == 1 ? "middle" : "slowest",
+          ceiling, status.opps);
+    return ceiling;
 }
 
 extern "C" int pvrgpu_td_stop(void)

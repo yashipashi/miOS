@@ -233,6 +233,8 @@ def build(soc, dev, seed=None, ufs=False, audio=False, haptics=False, torch=Fals
             ('compatible', cstr(names['display'])),
             ('canvas-width', u32(CANVAS[0])),
             ('canvas-height', u32(CANVAS[1])),
+            # the display pipe's register map in the kernel (MiOSFramebuffer.cpp); absent = MT6781's
+            *((('display-soc', cstr(soc.DISPLAY_SOC)),) if getattr(soc, 'DISPLAY_SOC', None) else ()),
         ])] + dev.devices(sys.modules[__name__], ph, phandle, gic_ph, ecid, flags))
 
     fb = dev.FB

@@ -1,7 +1,7 @@
 # PowerVR on devonn (MT6855): facts, status, plan
 
 Status as of 25 Nov 2026 (first night). Kernel side: `kernel/mediatek/common/iokit/Kernel/arm/PVRGPU.cpp`
-(boot-args `mi_pvr=1`, `mp_pvr_vgpu=1`, `mi_pvr_off=1`; ADT node `rgx` in `device/motorola/devonn/adt.py`).
+(boot-args `mi_pvr=1`, `mi_pvr_vgpu=1`, `mi_pvr_off=1`; ADT node `rgx` in `device/motorola/devonn/adt.py`).
 See "Status" at the end for what ran on the phone.
 
 ## 1. The hardware
@@ -195,7 +195,7 @@ and Metal loads `/System/Library/Extensions/MiOSMTLDriver.bundle`. For PowerVR: 
 (option c: the hybris loader inside the bundle). Since Mesa powervr has no Gallium driver, the Mali front end
 cannot be reused directly; metal2vulkan is the reusable front end.
 
-## 6. Status (25 Nov 2026, image `boot-pvr2.img`: `mi_spmi=1 mi_pvr=1 mp_pvr_vgpu=1 mp_pvr_clk=1`)
+## 6. Status (25 Nov 2026, image `boot-pvr2.img`: `mi_spmi=1 mi_pvr=1 mi_pvr_vgpu=1 mi_pvr_clk=1`)
 
 The GPU is alive under our kernel (`evidence/usblink-20261125T013801Z-pvr2.log`):
 

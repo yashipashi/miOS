@@ -106,6 +106,8 @@ static uint32_t      mios_surface_next_id = 1;
 static uint32_t      mios_surface_creates_logged;
 static uint64_t      mios_surface_wired;       /* bytes of buffer surfaces */
 uint32_t             mios_surface_scanout_w, mios_surface_scanout_h;
+/* the display's DMA reach for scanout surfaces: MT6781 32 bits; MT6855 36 (AppleCLCD::start sets it) */
+uint64_t             mios_surface_dma_mask = 0x00000000ffffc000ull;
 static uint64_t      mios_surface_contig;      /* bytes of contiguous (scanout) surfaces */
 #define MIOS_SURFACE_CONTIG_MAX        (96ull << 20)
 #define MIOS_SURFACE_WIRED_MAX         (1536ull << 20)
@@ -933,7 +935,7 @@ mios_surface_pool_init(uint32_t w, uint32_t h, uint32_t count)
 	}
 	for (uint32_t i = have; i < count; i++) {
 		IOBufferMemoryDescriptor *mem = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
-		    kIODirectionInOut | kIOMemoryKernelUserShared | kIOMemoryPhysicallyContiguous, size, 0x00000000ffffc000ull);
+		    kIODirectionInOut | kIOMemoryKernelUserShared | kIOMemoryPhysicallyContiguous, size, mios_surface_dma_mask);
 		if (mem == NULL) {
 			break;
 		}
@@ -1109,9 +1111,9 @@ IOSurfaceRootUserClient::create(IOExternalMethodArguments *args)
 				}
 			}
 			if (mem == NULL && display && mios_surface_contig + s->allocSize <= MIOS_SURFACE_CONTIG_MAX) {
-				/* the display's DMA has no IOMMU here: one physical range below 4 GiB, 16 KiB aligned */
+				/* the display's DMA has no IOMMU here: one physical range in its reach, 16 KiB aligned */
 				mem = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, kIODirectionInOut |
-				    kIOMemoryKernelUserShared | kIOMemoryPhysicallyContiguous | wc, s->allocSize, 0x00000000ffffc000ull);
+				    kIOMemoryKernelUserShared | kIOMemoryPhysicallyContiguous | wc, s->allocSize, mios_surface_dma_mask);
 				if (mem != NULL) {
 					OSAddAtomic64(s->allocSize, (volatile SInt64 *)&mios_surface_contig);
 					s->contig = true;
