@@ -48,7 +48,7 @@ renamed from `mapple` to `mios`.
 | Rotation | the screen rotates one turn late: iOS gets each orientation within milliseconds, but Safari/SpringBoard act on it only after the next change. Full-screen video does not switch to landscape |
 | Stability | the phone can hang without a panic under memory pressure (needs a long press to recover) |
 | SpringBoard | can get stuck sending every launched app to the background; restarting SpringBoard clears it |
-| Display | frames are copied into the bootloader's framebuffer; the MT6855 display pipe has no driver yet |
+| Display | the CPU copies each frame into the bootloader's framebuffer, without frame-end sync (costs CPU per frame, can tear): the driver's direct-scanout and vsync path still has only MT6781's display register addresses |
 | Power and volume-down buttons | read through the PMIC over SPMI; a real press is not confirmed yet |
 | Logs | the unified log store grows without limit; the GPU firmware driver repeats one warning constantly |
 | Thermal | no thermal driver and no battery temperature yet: keep heavy use short |
