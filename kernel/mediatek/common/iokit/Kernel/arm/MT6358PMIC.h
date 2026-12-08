@@ -5,7 +5,7 @@
  * its children (MT6358Keys, later charger/RTC/...).
  *
  * Device tree: /arm-io/pwrap/pmic/keys; each level publishes its children
- * as MappleDTNub nubs, so drivers match them by "compatible" as usual.
+ * as MiOSDTNub nubs, so drivers match them by "compatible" as usual.
  */
 #ifndef _IOKIT_ARM_MT6358PMIC_H
 #define _IOKIT_ARM_MT6358PMIC_H
@@ -17,8 +17,8 @@
 #include <IOKit/IOInterruptEventSource.h>
 
 /* A device-tree child of a bus driver (the platform expert's IOPlatformDevice needs the PE as provider). */
-class MappleDTNub : public IOService {
-	OSDeclareDefaultStructors(MappleDTNub);
+class MiOSDTNub : public IOService {
+	OSDeclareDefaultStructors(MiOSDTNub);
 public:
 	virtual bool compareName(OSString *name, OSString **matched = NULL) const APPLE_KEXT_OVERRIDE;
 	/* Publish every device-tree child of `dtEntry` as a nub of `parent`. */
@@ -38,9 +38,9 @@ public:
 	 * read-modify-write of the bits in `mask`, read back. Everything else is refused.
 	 */
 	IOReturn writeRegulator(uint32_t addr, uint32_t mask, uint32_t value);
-	/* The fuel gauge's latch and the AUXADC request bits only (gMappleGaugeRegs): read-modify-write, not read back. */
+	/* The fuel gauge's latch and the AUXADC request bits only (gMiOSGaugeRegs): read-modify-write, not read back. */
 	IOReturn writeGauge(uint32_t addr, uint32_t mask, uint32_t value);
-	/* The codec's speaker path and the VIBR rail (gMappleAudioRegs), gains and voltage capped: RMW, read back. */
+	/* The codec's speaker path and the VIBR rail (gMiOSAudioRegs), gains and voltage capped: RMW, read back. */
 	IOReturn writeAudio(uint32_t addr, uint32_t mask, uint32_t value);
 	/* The started instance, waiting for it if needed (NULL after timeout). */
 	static MTKPwrap *wait(void);
@@ -60,14 +60,14 @@ private:
 	uint32_t     fTimeouts;
 };
 
-/* MapplePlatformExpert::haltRestart: MTKPwrap::powerOff; returns only when the phone is still on. */
+/* MiOSPlatformExpert::haltRestart: MTKPwrap::powerOff; returns only when the phone is still on. */
 extern "C" void mtk_pmic_poweroff(void);
 
 /* PMIC interrupt groups (MT6358 "sp_top"), in TOP_INT_STATUS0 bit order. */
 enum {
-	kMapplePMICGroupBUCK = 0, kMapplePMICGroupLDO = 1, kMapplePMICGroupPSC = 2, kMapplePMICGroupSCK = 3,
-	kMapplePMICGroupBM = 4, kMapplePMICGroupHK = 5, kMapplePMICGroupAUD = 7, kMapplePMICGroupMISC = 8,
-	kMapplePMICGroupCount = 9,
+	kMiOSPMICGroupBUCK = 0, kMiOSPMICGroupLDO = 1, kMiOSPMICGroupPSC = 2, kMiOSPMICGroupSCK = 3,
+	kMiOSPMICGroupBM = 4, kMiOSPMICGroupHK = 5, kMiOSPMICGroupAUD = 7, kMiOSPMICGroupMISC = 8,
+	kMiOSPMICGroupCount = 9,
 };
 
 /*
@@ -79,7 +79,7 @@ struct MT6358PMICGroupRegs {
 	uint16_t con0, sta0, nregs;
 	const char *name;
 };
-static const MT6358PMICGroupRegs gMapplePMICGroups[kMapplePMICGroupCount] = {
+static const MT6358PMICGroupRegs gMiOSPMICGroups[kMiOSPMICGroupCount] = {
 	{ 0x1318, 0x1324, 1, "BUCK" }, { 0x1a50, 0x1a68, 2, "LDO" }, { 0x0910, 0x091c, 1, "PSC" },
 	{ 0x052e, 0x053a, 1, "SCK" },  { 0x0c32, 0x0c4a, 2, "BM" },  { 0x0f92, 0x0f9e, 1, "HK" },
 	{ 0, 0, 0, "XPP" },            { 0x2228, 0x2234, 1, "AUD" }, { 0x0188, 0x0194, 1, "MISC" },
@@ -116,8 +116,8 @@ private:
 	MTKPwrap              *fPwrap;
 	IOWorkLoop             *fWorkLoop;
 	IOInterruptEventSource *fInterrupt;
-	OSObject               *fTarget[kMapplePMICGroupCount];
-	Handler                 fHandler[kMapplePMICGroupCount];
+	OSObject               *fTarget[kMiOSPMICGroupCount];
+	Handler                 fHandler[kMiOSPMICGroupCount];
 	uint32_t                fInterrupts, fStray;
 };
 

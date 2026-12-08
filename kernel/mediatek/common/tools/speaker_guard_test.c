@@ -4,7 +4,7 @@
  * what comes out, second by second, for a sustained full-scale tone at the amplifiers' levels that
  * are tried on the phone, for music-like noise, and for the tone once it stops (the cooling).
  *
- *   cc -O2 -DKERNEL -I<a directory with sys/mapple_audio.h and a sys/ioccom.h> tools/speaker_guard_test.c \
+ *   cc -O2 -DKERNEL -I<a directory with sys/mios_audio.h and a sys/ioccom.h> tools/speaker_guard_test.c \
  *      bsd/dev/speaker_guard.c -lm -o guard_test && ./guard_test
  * (tools/speaker-guard-test.sh does that.)
  */
@@ -13,7 +13,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <sys/mapple_audio.h>
+#include <sys/mios_audio.h>
 
 #define RATE    48000
 #define BLOCK   960

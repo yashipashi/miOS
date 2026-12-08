@@ -205,7 +205,7 @@ void
 mt6631_wlan_scan_done(int status)
 {
 	if (wn.mtx == NULL) {
-		return;         /* no WLAN layer (mp_wlan=0): a link scan, its results are read from the link */
+		return;         /* no WLAN layer (mi_wlan=0): a link scan, its results are read from the link */
 	}
 	lck_mtx_lock(wn.mtx);
 	wn.scanIdx = 0;
@@ -778,8 +778,8 @@ mt6631_wlan_attach(void)
 	init.ver = IFNET_INIT_CURRENT_VERSION;
 	init.len = sizeof(init);
 	init.flags = IFNET_INIT_LEGACY | IFNET_INIT_NX_NOAUTO;      /* classic output(), no Skywalk nexus */
-	init.uniqueid = "mapple-wlan";
-	init.uniqueid_len = sizeof("mapple-wlan") - 1;
+	init.uniqueid = "mios-wlan";
+	init.uniqueid_len = sizeof("mios-wlan") - 1;
 	init.name = "en";
 	init.unit = 0;
 	init.family = IFNET_FAMILY_ETHERNET;

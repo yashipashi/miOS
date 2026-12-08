@@ -4,9 +4,9 @@
  *   - firmware files by vnode I/O from the root file system (as ICNL9922.cpp);
  *   - data cache maintenance by VA;
  *   - /dev/dri/renderD128 and /dev/pvr_sync as devfs clone nodes: each open() gets its own minor, which keys the
- *     per-open services connection (mapple/gpu/android-compat/DEVICE-INTERFACE.md §1).
+ *     per-open services connection (mios/gpu/android-compat/DEVICE-INTERFACE.md §1).
  * The physical-memory, interrupt and power primitives are IOKit's: iokit/Kernel/arm/PVRKM.cpp.
- * Built only for MT6781 (devonn); started by PVRKM.cpp when the boot-arg mp_pvrkm is set.
+ * Built only for MT6781 (devonn); started by PVRKM.cpp when the boot-arg mi_pvrkm is set.
  */
 #include <pexpert/arm64/board_config.h>
 
@@ -52,7 +52,7 @@ static int pvr_guest_page_sysctl(__unused struct sysctl_oid *oidp, __unused void
 	int shift = (int)pxk_client_page_shift();
 	return SYSCTL_OUT(req, &shift, sizeof(shift));
 }
-SYSCTL_PROC(_kern, OID_AUTO, mapple_pvr_guest_page_shift,
+SYSCTL_PROC(_kern, OID_AUTO, mios_pvr_guest_page_shift,
     CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
     0, 0, pvr_guest_page_sysctl, "I", "Android/DDK page shift; native VM pages remain unchanged");
 
@@ -77,7 +77,7 @@ static int pvr_util_sysctl(__unused struct sysctl_oid *oidp, __unused void *arg1
 	}
 	return SYSCTL_OUT(req, s, strlen(s) + 1);
 }
-SYSCTL_PROC(_kern, OID_AUTO, mapple_pvr_util, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+SYSCTL_PROC(_kern, OID_AUTO, mios_pvr_util, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
     0, 0, pvr_util_sysctl, "A", "GPU active/blocked/idle since the previous read");
 
 /* ------------------------------------------------------------------ heap */
@@ -904,11 +904,11 @@ pvr_start_thread(void *arg __unused)
 	for (int s = 0; s < 120 && __atomic_load_n(&rootvnode, __ATOMIC_ACQUIRE) == NULLVP; s++) {
 		delay_for_interval(1000, NSEC_PER_MSEC);
 	}
-	if (PE_parse_boot_argn("mp_pvrkm_dbg", &dbg, sizeof(dbg)) && dbg) {
+	if (PE_parse_boot_argn("mi_pvrkm_dbg", &dbg, sizeof(dbg)) && dbg) {
 		PVRXnuSetVerbose(dbg & 1);
-		PVRXnuSetTrace((dbg & 2) != 0);         /* mp_pvrkm_dbg=2: bridge trace */
+		PVRXnuSetTrace((dbg & 2) != 0);         /* mi_pvrkm_dbg=2: bridge trace */
 	}
-	if (PE_parse_boot_argn("mp_pvrkm_ah", ah, sizeof(ah))) {
+	if (PE_parse_boot_argn("mi_pvrkm_ah", ah, sizeof(ah))) {
 		printf("PVRKM: AppHint %s %s\n", ah, PVRXnuAppHintParse(ah) == 0 ? "set" : "not recognised");
 	}
 	err = PVRXnuDriverInit(pvr_skip_fw_boot);
@@ -930,7 +930,7 @@ pvr_start_thread(void *arg __unused)
 	    n1 ? "made" : "NOT MADE", pvr_sync_major, n2 ? "made" : "NOT MADE",
 	    pvr_skip_fw_boot == 1 ? " [connect-only]" : pvr_skip_fw_boot == 2 ? " [init without firmware]" : "");
     uint32_t metal = 0;
-    if (PE_parse_boot_argn("mp_pvrmetal", &metal, sizeof(metal)) && metal && n1 && n2) {
+    if (PE_parse_boot_argn("mi_pvrmetal", &metal, sizeof(metal)) && metal && n1 && n2) {
         /* The IOKit start method only schedules this thread: the device and its locks do not
          * exist until DriverInit above finishes. Publish after real firmware initialization,
          * here at the end of native driver startup, before graphics clients discover Metal. */

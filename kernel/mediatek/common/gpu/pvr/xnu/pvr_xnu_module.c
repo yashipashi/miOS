@@ -66,7 +66,7 @@ struct pvr_xnu_file {
 	PVR_XNU_MMAP_REQ *maps;
 	void *surface_producer;
 };
-static int surface_producer_begin(void **, struct mapple_pvr_surface_begin *);
+static int surface_producer_begin(void **, struct mios_pvr_surface_begin *);
 static int surface_producer_seal(void *);
 static void surface_producer_close(void *);
 
@@ -313,9 +313,9 @@ void PVRXnuClose(void *file_priv)
 	OSFreeMem(f);
 }
 
-int PVRXnuIOSurfaceFD(PVRSRV_DEVICE_NODE *, struct mapple_pvr_iosurface_fd *);
-int PVRXnuUserMemoryFD(PVRSRV_DEVICE_NODE *, struct mapple_pvr_user_memory_fd *);
-int PVRXnuUserMemorySync(PVRSRV_DEVICE_NODE *, struct mapple_pvr_user_memory_sync *);
+int PVRXnuIOSurfaceFD(PVRSRV_DEVICE_NODE *, struct mios_pvr_iosurface_fd *);
+int PVRXnuUserMemoryFD(PVRSRV_DEVICE_NODE *, struct mios_pvr_user_memory_fd *);
+int PVRXnuUserMemorySync(PVRSRV_DEVICE_NODE *, struct mios_pvr_user_memory_sync *);
 
 /* ------------------------------------------------------------------ ioctls */
 
@@ -394,7 +394,7 @@ ioctl_srvkm_cmd(struct pvr_xnu_file *f, struct pvr_xnu_srvkm_cmd *c)
 	sPkg.ui32OutBufferSize = c->out_data_size;
 	eError = BridgedDispatchKM(f->psConnection, &sPkg);
 	if (g_ui32PVRXnuTrace) {
-		/* bridge trace (mp_pvrkm_dbg=2 / host ACOMPAT_KM_TRACE): group/function, sizes, the out struct's head */
+		/* bridge trace (mi_pvrkm_dbg=2 / host ACOMPAT_KM_TRACE): group/function, sizes, the out struct's head */
 		IMG_UINT32 o[4] = { 0 }, i[8] = { 0 };
 		(void)pxk_copyin(sPkg.pvParamOut, o, MIN(sizeof(o), (size_t)sPkg.ui32OutBufferSize));
 		(void)pxk_copyin(sPkg.pvParamIn, i, MIN(sizeof(i), (size_t)sPkg.ui32InBufferSize));
@@ -405,9 +405,9 @@ ioctl_srvkm_cmd(struct pvr_xnu_file *f, struct pvr_xnu_srvkm_cmd *c)
 	return -OSPVRSRVToNativeError(eError);
 }
 
-/* Linux PVRSRV_MMap, on an explicit request (XNU has no mmap for character devices): MAPPLE_PVR_MMAP. */
+/* Linux PVRSRV_MMap, on an explicit request (XNU has no mmap for character devices): MIOS_PVR_MMAP. */
 static int
-ioctl_mmap(struct pvr_xnu_file *f, struct mapple_pvr_mmap *a)
+ioctl_mmap(struct pvr_xnu_file *f, struct mios_pvr_mmap *a)
 {
 	PVR_XNU_MMAP_REQ *req;
 	PMR *psPMR;
@@ -439,7 +439,7 @@ ioctl_mmap(struct pvr_xnu_file *f, struct mapple_pvr_mmap *a)
 	 * native backing rounds its mapping up without exposing another allocation. */
 	req->length = a->length;
 	req->prot = a->prot;
-	req->fixed = (a->flags & MAPPLE_PVR_MAP_FIXED) != 0;
+	req->fixed = (a->flags & MIOS_PVR_MAP_FIXED) != 0;
 	req->uaddr = a->addr;
 	eError = PVRSRVLookupHandle(f->psConnection->psHandleBase, (void **)&psPMR, hPMR,
 	    PVRSRV_HANDLE_TYPE_PHYSMEM_PMR, IMG_TRUE);
@@ -463,7 +463,7 @@ ioctl_mmap(struct pvr_xnu_file *f, struct mapple_pvr_mmap *a)
 }
 
 static int
-ioctl_munmap(struct pvr_xnu_file *f, struct mapple_pvr_munmap *a)
+ioctl_munmap(struct pvr_xnu_file *f, struct mios_pvr_munmap *a)
 {
 	PVR_XNU_MMAP_REQ **pp, *m = NULL;
 	pxk_mutex_lock(f->lock);
@@ -493,20 +493,20 @@ int PVRXnuIoctl(void *file_priv, unsigned long cmd, void *arg)
 		return ioctl_set_version(arg);
 	case PVR_XNU_DRM_IOCTL_SRVKM_CMD:
 		return ioctl_srvkm_cmd(f, arg);
-	case MAPPLE_PVR_IOSURFACE_FD:
+	case MIOS_PVR_IOSURFACE_FD:
 		return PVRXnuIOSurfaceFD(g_psDeviceNode, arg);
-	case MAPPLE_PVR_USER_MEMORY_SYNC:
+	case MIOS_PVR_USER_MEMORY_SYNC:
 		return PVRXnuUserMemorySync(g_psDeviceNode, arg);
-	case MAPPLE_PVR_USER_MEMORY_FD:
+	case MIOS_PVR_USER_MEMORY_FD:
 		return PVRXnuUserMemoryFD(g_psDeviceNode, arg);
-	case MAPPLE_PVR_SHARED_CAPS: {
-		struct mapple_pvr_shared_caps *caps = arg;
+	case MIOS_PVR_SHARED_CAPS: {
+		struct mios_pvr_shared_caps *caps = arg;
 		caps->version = 1;
-		caps->features = MAPPLE_PVR_SHARED_IMPORT | MAPPLE_PVR_SURFACE_SYNC | MAPPLE_PVR_USER_MEMORY_IMPORT |
-		    MAPPLE_PVR_SURFACE_WRITTEN_CAP;
+		caps->features = MIOS_PVR_SHARED_IMPORT | MIOS_PVR_SURFACE_SYNC | MIOS_PVR_USER_MEMORY_IMPORT |
+		    MIOS_PVR_SURFACE_WRITTEN_CAP;
 		return 0;
 	}
-	case MAPPLE_PVR_SURFACE_BEGIN: {
+	case MIOS_PVR_SURFACE_BEGIN: {
 		/* Serialize multi-surface installation: two producers listing the same
 		 * surfaces in opposite orders must not wait on each other's promises. */
 		pxk_mutex_lock(g_hDeviceInitLock);
@@ -516,29 +516,29 @@ int PVRXnuIoctl(void *file_priv, unsigned long cmd, void *arg)
 		pxk_mutex_unlock(g_hDeviceInitLock);
 		return result;
 	}
-	case MAPPLE_PVR_SURFACE_WRITTEN: {
-		const struct mapple_pvr_surface_begin *request = arg;
-		if (request->flags || request->count > MAPPLE_PVR_SURFACE_MAX) return X_EINVAL;
+	case MIOS_PVR_SURFACE_WRITTEN: {
+		const struct mios_pvr_surface_begin *request = arg;
+		if (request->flags || request->count > MIOS_PVR_SURFACE_MAX) return X_EINVAL;
 		int result = 0;
 		for (unsigned i = 0; i < request->count; ++i)
 			if (pxk_surface_seed_bump(request->ids[i])) result = X_ENOENT;   /* the others still move */
 		return result;
 	}
-	case MAPPLE_PVR_SURFACE_SEAL: {
+	case MIOS_PVR_SURFACE_SEAL: {
 		pxk_mutex_lock(f->lock);
 		int result = surface_producer_seal(f->surface_producer);
 		pxk_mutex_unlock(f->lock);
 		return result;
 	}
-	case MAPPLE_PVR_METAL_PUBLISH: {
+	case MIOS_PVR_METAL_PUBLISH: {
 		pxk_mutex_lock(g_hDeviceInitLock);
 		int result = g_psDeviceNode->eDevState == PVRSRV_DEVICE_STATE_ACTIVE ? pxk_metal_publish() : X_ENODEV;
 		pxk_mutex_unlock(g_hDeviceInitLock);
 		return result;
 	}
-	case MAPPLE_PVR_MMAP:
+	case MIOS_PVR_MMAP:
 		return ioctl_mmap(f, arg);
-	case MAPPLE_PVR_MUNMAP:
+	case MIOS_PVR_MUNMAP:
 		return ioctl_munmap(f, arg);
 	default:
 		return X_ENOTTY;
@@ -551,7 +551,7 @@ int PVRXnuIoctl(void *file_priv, unsigned long cmd, void *arg)
 #include "pvr_surface_sync.inc"
 
 /*
- * mapple: the firmware's GPU utilisation (sysctl kern.mapple_pvr_util, pvr_xnu_kern.c): active, blocked and idle time
+ * mios: the firmware's GPU utilisation (sysctl kern.mios_pvr_util, pvr_xnu_kern.c): active, blocked and idle time
  * since the previous call, in the firmware's units, so a read before and after a workload gives its GPU load.
  */
 int PVRXnuGpuUtil(IMG_UINT64 *active, IMG_UINT64 *blocked, IMG_UINT64 *idle);

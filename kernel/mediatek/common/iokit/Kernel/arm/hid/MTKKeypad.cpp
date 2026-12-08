@@ -2,7 +2,7 @@
  * MT6781: MediaTek keypad controller ("kp", 0x10010000) as an HID
  * button service. Matches the /arm-io/keypad nub ("mediatek,mt6781-keypad")
  * and takes its edge interrupt through the GIC interrupt controller
- * (MappleGIC.cpp) on its own work loop; no polling.
+ * (MiOSGIC.cpp) on its own work loop; no polling.
  *
  * The controller scans the key matrix by itself (LK sets it up for its boot
  * menu) and raises an interrupt on every change; KP_MEM1..5 hold one bit per
@@ -15,7 +15,7 @@
  * volume down = kpd-hw-init-map index 0); only the first is mapped.
  *
  * Events are consumer-control keyboard events, the same usage pair and
- * event kind as MappleHIDButtons and Apple's own button services.
+ * event kind as MiOSHIDButtons and Apple's own button services.
  */
 #include <IOKit/IOLib.h>
 #include <IOKit/IOService.h>

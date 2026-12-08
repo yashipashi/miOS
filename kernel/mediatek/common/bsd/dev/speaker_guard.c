@@ -46,7 +46,7 @@
  */
 #include <stdbool.h>
 #include <stdint.h>
-#include <sys/mapple_audio.h>
+#include <sys/mios_audio.h>
 
 #define ONE                     (1ll << 30)
 #define FULL_SCALE              32768

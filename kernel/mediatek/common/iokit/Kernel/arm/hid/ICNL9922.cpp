@@ -1,6 +1,6 @@
 /*
- * Mapple (MT6855, moto g power 5G 2023 "devonn"): the touch half of the Chipone ICNL9922 TDDI as the built-in touch
- * screen. Matches the ADT node 'touch' ("chipone,icnl9922"); a MappleHIDTouch, like ILI7807S.cpp.
+ * MiOS (MT6855, moto g power 5G 2023 "devonn"): the touch half of the Chipone ICNL9922 TDDI as the built-in touch
+ * screen. Matches the ADT node 'touch' ("chipone,icnl9922"); a MiOSHIDTouch, like ILI7807S.cpp.
  *
  * Wiring (devonn-touch.dtsi, Motorola kernel-mtk MMI-T3TDS33.16-78-2-2): SPI3's pins GPIO73 CLK, 74 CS, 75 MOSI,
  * 76 MISO, driven by hand here as GPIOs (mode 0, MSB first; the driver Android runs uses SPI3 at 6 MHz, mode 0);
@@ -22,7 +22,7 @@
  * frame of 117 bytes clocked in while the header goes out: vkey, count, then 10 x <id, x LE16, y LE16, pressure,
  * event (1 down, 2 move, 3 stay, 4 up)>, ..., CRC-16 of the first 115 in the last two. No acknowledge needed.
  *
- * Boot-args: mp_cts_touch=0 leaves the chip alone (mp_touch=0 only drops the stand-in touch screen); mp_touchlog=1 logs every landing and lifting; mp_cts_fw=0 never
+ * Boot-args: mi_cts_touch=0 leaves the chip alone (mi_touch=0 only drops the stand-in touch screen); mi_touchlog=1 logs every landing and lifting; mi_cts_fw=0 never
  * downloads (only uses a running firmware).
  * ADT: spi-gpios <mosi miso clk cs>, reset-gpios <rst>, interrupts/interrupt-parent (MTKEINT, <22 falling>),
  * panel-size <w h>. GPIO registers through the gpio node's reg (MTKIO.cpp), same layout as MT6781's.
@@ -40,7 +40,7 @@
 #include <sys/vnode.h>
 #include <sys/fcntl.h>
 
-#include "MappleHIDTouch.h"
+#include "MiOSHIDTouch.h"
 
 /*
  * Set by bsd_init once the root is mounted (after kernproc's file descriptor table and its locks exist). The loader
@@ -84,7 +84,7 @@ extern "C" vnode_t rootvnode;
 #define REPORT_LEN      117
 #define BAD_LOGGED      20
 
-class ICNL9922 : public MappleHIDTouch {
+class ICNL9922 : public MiOSHIDTouch {
 	OSDeclareDefaultStructors(ICNL9922);
 
 public:
@@ -132,7 +132,7 @@ private:
 	uint8_t fBuf[XFER_MAX + 8];
 };
 
-OSDefineMetaClassAndStructors(ICNL9922, MappleHIDTouch);
+OSDefineMetaClassAndStructors(ICNL9922, MiOSHIDTouch);
 
 static uint32_t
 dtU32(IOService *provider, const char *key, unsigned int index, uint32_t dflt)
@@ -450,15 +450,15 @@ bool
 ICNL9922::start(IOService *provider)
 {
 	uint32_t on = 1;
-	PE_parse_boot_argn("mp_cts_touch", &on, sizeof(on));
+	PE_parse_boot_argn("mi_cts_touch", &on, sizeof(on));
 	if (!on) {
 		return false;
 	}
-	PE_parse_boot_argn_alias("mp_touchlog", "touchlog", &fLog, sizeof(fLog));
+	PE_parse_boot_argn_alias("mi_touchlog", "touchlog", &fLog, sizeof(fLog));
 	fAllowFw = 1;
-	PE_parse_boot_argn("mp_cts_fw", &fAllowFw, sizeof(fAllowFw));
-	uint32_t late = 0;      /* mp_cts_late=1: sample MISO after the rising edge, as before V1 */
-	PE_parse_boot_argn("mp_cts_late", &late, sizeof(late));
+	PE_parse_boot_argn("mi_cts_fw", &fAllowFw, sizeof(fAllowFw));
+	uint32_t late = 0;      /* mi_cts_late=1: sample MISO after the rising edge, as before V1 */
+	PE_parse_boot_argn("mi_cts_late", &late, sizeof(late));
 	fEarly = !late;
 	fMO = dtU32(provider, "spi-gpios", 0, 75);
 	fMI = dtU32(provider, "spi-gpios", 1, 76);
@@ -487,9 +487,9 @@ ICNL9922::start(IOService *provider)
 	bool idOK = fwId(&id);
 	fReady = idOK && id == FWID_9922;
 	IOLog("CTS: ICNL9922: firmware ID %s 0x%04x: %s\n", idOK ? "read" : "unreadable", id,
-	    fReady ? "a firmware runs" : fAllowFw ? "firmware to download once the root is mounted" : "mp_cts_fw=0: off");
+	    fReady ? "a firmware runs" : fAllowFw ? "firmware to download once the root is mounted" : "mi_cts_fw=0: off");
 
-	if (!MappleHIDTouch::start(provider)) {
+	if (!MiOSHIDTouch::start(provider)) {
 		return false;
 	}
 	fInterrupt = IOInterruptEventSource::interruptEventSource(this, &ICNL9922::interruptOccurred, provider, 0);

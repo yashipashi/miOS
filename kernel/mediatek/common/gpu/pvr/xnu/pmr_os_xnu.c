@@ -1,7 +1,7 @@
 /*
  * pvrsrvkm on XNU: CPU mappings of PMRs into user space (pmr_os.h OSMMapPMRGeneric), the counterpart of
- * services/server/env/linux/pmr_os.c. Reached from the MAPPLE_PVR_MMAP ioctl (pvr_xnu_module.c), which stands
- * in for mmap(2) on the render node (MAPPLE_PVR_MMAP). The PMR is referenced and its physical addresses locked for as long as
+ * services/server/env/linux/pmr_os.c. Reached from the MIOS_PVR_MMAP ioctl (pvr_xnu_module.c), which stands
+ * in for mmap(2) on the render node (MIOS_PVR_MMAP). The PMR is referenced and its physical addresses locked for as long as
  * the mapping exists; PVRXnuUnmapPMR undoes both.
  */
 #include "img_defs.h"

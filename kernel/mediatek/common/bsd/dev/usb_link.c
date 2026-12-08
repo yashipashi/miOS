@@ -8,17 +8,17 @@
  * never writes a register. It prints what it has before every read that could
  * hang on a gated block, so a hang still shows how far it got.
  *
- * Boot-arg mp_usblink: 0 (default) off, 1 probe, 2 probe then panic with the
+ * Boot-arg mi_usblink: 0 (default) off, 1 probe, 2 probe then panic with the
  * summary (the panic screen keeps it visible), 3 probe then start the
- * "Mapple link" (step 2, below).
+ * "MiOS link" (step 2, below).
  *
- * Other SoCs: /chosen's mapple-usb (mkadt.py, from the SoC file's USB) names
+ * Other SoCs: /chosen's mios-usb (mkadt.py, from the SoC file's USB) names
  * the controller, PHY and clock gate block instead. The MT6855 (devonn) has
  * the same MediaTek MUSB at 0x11210000 ("mediatek,mt6855-usb20", stock DT
  * usb0@11210000: SPI 0x180, 16 endpoints) and a T-PHY v2 u2 port at
  * 0x11e40000 (u2 registers at +0x300, as here); its clocks are pericfg_ao
  * (0x11036000) gates, and LK's fastboot ran on it. An ADT that names another
- * SoC (mapple-toprgu) but no mapple-usb keeps the link off, so MT6781's
+ * SoC (mios-toprgu) but no mios-usb keeps the link off, so MT6781's
  * addresses are only ever touched on an MT6781 ADT.
  */
 #if defined(ARM64_BOARD_CONFIG_MT6781)
@@ -46,7 +46,7 @@ extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);  /* not exported to the BS
 void usblink_probe(void);
 static void usblink_start(vm_offset_t tphy, vm_offset_t musb);
 
-/* MT6781 defaults (no /chosen mapple-usb): usb0 gate status words in infracfg_ao */
+/* MT6781 defaults (no /chosen mios-usb): usb0 gate status words in infracfg_ao */
 #define INFRA_AO_PA     0x10001000u
 #define INFRA_CG_STA0   0x90
 #define INFRA_CG_STA1   0x94
@@ -81,20 +81,20 @@ usblink_probe(void)
 {
 	uint32_t mode = 0;
 #if DEVELOPMENT || DEBUG        /* the link and its commands are development tools: off in a release kernel */
-	PE_parse_boot_argn_alias("mp_usblink", "vivausb", &mode, sizeof(mode));
+	PE_parse_boot_argn_alias("mi_usblink", "vivausb", &mode, sizeof(mode));
 #endif
 	if (mode == 0) {
 		return;
 	}
 
-	/* The blocks: /chosen mapple-usb (u64 MUSB, T-PHY u2 port, clock gate block; u32 x 4 gate status offsets) */
+	/* The blocks: /chosen mios-usb (u64 MUSB, T-PHY u2 port, clock gate block; u32 x 4 gate status offsets) */
 	uint64_t musb_pa = MUSB_PA, tphy_pa = TPHY_PA, cg_pa = INFRA_AO_PA;
 	uint32_t cg_off[4] = { INFRA_CG_STA0, INFRA_CG_STA1, INFRA_CG_STA2, INFRA_CG_STA3 };
 	DTEntry chosen;
 	void const *prop = NULL;
 	unsigned int psz = 0;
 	bool have_chosen = SecureDTLookupEntry(NULL, "/chosen", &chosen) == kSuccess;
-	if (have_chosen && SecureDTGetProperty(chosen, "mapple-usb", &prop, &psz) == kSuccess &&
+	if (have_chosen && SecureDTGetProperty(chosen, "mios-usb", &prop, &psz) == kSuccess &&
 	    psz == 3 * sizeof(uint64_t) + 4 * sizeof(uint32_t)) {
 		uint64_t pa[3];
 		memcpy(pa, prop, sizeof(pa));
@@ -102,9 +102,9 @@ usblink_probe(void)
 		musb_pa = pa[0];
 		tphy_pa = pa[1];
 		cg_pa = pa[2];
-	} else if (have_chosen && SecureDTGetProperty(chosen, "mapple-toprgu", &prop, &psz) == kSuccess) {
+	} else if (have_chosen && SecureDTGetProperty(chosen, "mios-toprgu", &prop, &psz) == kSuccess) {
 		/* not an MT6781 ADT, and nothing says where this SoC's USB is: never guess MT6781's addresses */
-		printf("USB: this SoC's ADT has no /chosen mapple-usb: the link stays off\n");
+		printf("USB: this SoC's ADT has no /chosen mios-usb: the link stays off\n");
 		return;
 	}
 	for (unsigned i = 0; i < 4; i++) {
@@ -150,20 +150,20 @@ usblink_probe(void)
 	}
 }
 /*
- * Step 2: "Mapple link" (mp_usblink=3), a vendor-class USB device for logs and
+ * Step 2: "MiOS link" (mi_usblink=3), a vendor-class USB device for logs and
  * commands. One interface, bulk IN 0x81 and bulk OUT 0x01. Every IN packet
  * is one frame: 'V', type, u16 payload length (little endian), payload.
  * Types: 'L' console log bytes (the ring in bsd/dev/mtk_ufs.c, from the
  * start of the boot), 'R' command reply text, 'E' end of a reply, 'F' file
  * data ("pull", before the reply's text), 'O' output of programs run by
- * mappled. Every OUT packet is one text command (see vl_command), except while
+ * miosd. Every OUT packet is one text command (see vl_command), except while
  * a "push" receives its file: then OUT packets are raw file data.
- * Host side: tools/mapple-link.py.
+ * Host side: tools/mios-link.py.
  *
- * Running programs: /dev/mapplelink (root only, created once the root is
- * mounted) connects the userspace daemon mappled (tools/mappled): "run ..." and
- * "mappled ..." commands are queued as lines "ID TEXT" for mappled's read();
- * whatever mappled writes comes out as 'O' frames.
+ * Running programs: /dev/mioslink (root only, created once the root is
+ * mounted) connects the userspace daemon miosd (tools/miosd): "run ..." and
+ * "miosd ..." commands are queued as lines "ID TEXT" for miosd's read();
+ * whatever miosd writes comes out as 'O' frames.
  *
  * PHY: LK leaves the T-PHY u2 port forced into suspend; it is woken with the
  * MediaTek usb20 phy "recover" sequence (as Linux phy-mtk-tphy u2 init) and
@@ -176,13 +176,13 @@ usblink_probe(void)
  * musb_gadget_ep0.c). The thread never prints in steady state: its output
  * would feed the log it streams.
  *
- * 0182 (fork/docs/VIVA-USB-PERSONA.md): two personas. "link" (above) from boot; "std" once the daemon mapple-usbd
- * (tools/mappled/mapple-usbd.c) attaches: an iPhone-like composite device 05ac:12a8 with PTP (if0, ep2 bulk + ep3
- * interrupt), usbmux (if1, ep4) and the link (if2, ep1, unchanged). The PTP and usbmux protocols live in mapple-usbd:
+ * 0182 (fork/docs/VIVA-USB-PERSONA.md): two personas. "link" (above) from boot; "std" once the daemon mios-usbd
+ * (tools/miosd/mios-usbd.c) attaches: an iPhone-like composite device 05ac:12a8 with PTP (if0, ep2 bulk + ep3
+ * interrupt), usbmux (if1, ep4) and the link (if2, ep1, unchanged). The PTP and usbmux protocols live in mios-usbd:
  * the kernel moves their transfers through /dev/linkptp and /dev/linkmux and answers ep0 (PTP class requests, the
  * Microsoft OS descriptor that binds Windows' MTP driver, Apple vendor requests). The link counts as "active" only
  * while the host tool sends its heartbeat (vendor request 0x41/0x56, wValue 1, every second; 4 s timeout): only
- * then does the charger keep the 500 mA USB input limit (usblink_host_configured). Boot-arg mp_usblink_std=0: never
+ * then does the charger keep the 500 mA USB input limit (usblink_host_configured). Boot-arg mi_usblink_std=0: never
  * leave the link persona.
  */
 #define U3P_USBPHYACR5  0x014
@@ -244,7 +244,7 @@ usblink_probe(void)
 #define EP4_TXFIFO      (64 + 2112)     /* usbmux bulk */
 #define EP4_RXFIFO      (64 + 2624)     /* ends at 3200 */
 
-extern uint64_t mapple_toprgu_pa(void);         /* iokit/Kernel/arm/MapplePlatformExpert.cpp: the SoC's watchdog */
+extern uint64_t mios_toprgu_pa(void);         /* iokit/Kernel/arm/MiOSPlatformExpert.cpp: the SoC's watchdog */
 #define WDT_MODE        0x00
 #define WDT_SWRST       0x14
 #define WDT_SWRST_KEY   0x1209
@@ -263,10 +263,10 @@ static struct {
 	bool        configured;
 	bool        hs;
 	enum { P_LINK, P_STD } persona;
-	bool        std_allowed;        /* boot-arg mp_usblink_std */
+	bool        std_allowed;        /* boot-arg mi_usblink_std */
 	bool        want_std;           /* USBLINK_ATTACH */
 	uint8_t     link_if;            /* the link's interface number: 0 (link), 2 (std) */
-	char        serial[64];         /* std persona serial number (the UDID, from mapple-usbd) */
+	char        serial[64];         /* std persona serial number (the UDID, from mios-usbd) */
 	bool        tool_active;        /* host tool heartbeat seen in the last VL_TOOL_MS */
 	uint64_t    tool_ms;
 	uint64_t    heartbeats;
@@ -285,27 +285,27 @@ static inline void wr8(vm_offset_t b, uint32_t o, uint8_t v) { *(volatile uint8_
 static inline void set32(vm_offset_t b, uint32_t o, uint32_t m) { wr32(b, o, rd32(b, o) | m); }
 static inline void clr32(vm_offset_t b, uint32_t o, uint32_t m) { wr32(b, o, rd32(b, o) & ~m); }
 
-extern uint32_t mapple_log_copy(uint64_t *pos, char *out, uint32_t max);   /* bsd/dev/mtk_ufs.c */
-extern uint64_t mapple_log_position(void);
+extern uint32_t mios_log_copy(uint64_t *pos, char *out, uint32_t max);   /* bsd/dev/mtk_ufs.c */
+extern uint64_t mios_log_position(void);
 extern kern_return_t kernel_thread_start(thread_continue_t, void *, thread_t *);
 extern int mtk_pwrap_read(uint32_t addr, uint32_t *value);               /* iokit/Kernel/arm/MTKPwrap.cpp */
 extern int mtk_spmi_read(uint32_t sid, uint32_t addr, uint8_t *value);   /* iokit/Kernel/arm/MTKSpmi.cpp */
 extern int mtk_spmi_ready(void);
-extern int mapple_i2c_xfer(uint8_t addr, const uint8_t *wbuf, uint32_t wlen, uint8_t *rbuf, uint32_t rlen); /* MTKIO.cpp */
-extern int mapple_i2c_xfer_bus(uint32_t bus, uint8_t addr, const uint8_t *wbuf, uint32_t wlen, uint8_t *rbuf, uint32_t rlen);
+extern int mios_i2c_xfer(uint8_t addr, const uint8_t *wbuf, uint32_t wlen, uint8_t *rbuf, uint32_t rlen); /* MTKIO.cpp */
+extern int mios_i2c_xfer_bus(uint32_t bus, uint8_t addr, const uint8_t *wbuf, uint32_t wlen, uint8_t *rbuf, uint32_t rlen);
 extern void bq27z561_link(const char *args, char *out, size_t outLen);   /* iokit/Kernel/arm/BQ27Z561Battery.cpp */
 extern void mt6631_wifi_link(const char *args, char *out, size_t outLen);      /* bsd/dev/mt6631_wifi.c */
 extern void mtk_bt_link(const char *args, char *out, size_t outLen);           /* bsd/dev/mtk_bt.c */
 extern void mtk_torch_link(const char *args, char *out, size_t outLen);        /* bsd/dev/mtk_torch.c */
 extern void mt6855_md_link(const char *args, char *out, size_t outLen);        /* bsd/dev/mt6855_ccci.c */
 extern void mtk_cam_link(const char *args, char *out, size_t outLen);          /* bsd/dev/mtk_cam.c */
-extern bool mapple_hid_test_wake_tap(void);
-extern bool mapple_hid_test_swipe(int x0, int y0, int x1, int y1, unsigned milliseconds);
-extern void mapple_touch_link(char *out, size_t len);                           /* iokit/Kernel/arm/hid/ILI7807S.cpp */
-extern void mapple_gpu_link(const char *args, char *out, size_t outLen);       /* iokit/Kernel/arm/MappleGPU.cpp */
+extern bool mios_hid_test_wake_tap(void);
+extern bool mios_hid_test_swipe(int x0, int y0, int x1, int y1, unsigned milliseconds);
+extern void mios_touch_link(char *out, size_t len);                           /* iokit/Kernel/arm/hid/ILI7807S.cpp */
+extern void mios_gpu_link(const char *args, char *out, size_t outLen);       /* iokit/Kernel/arm/MiOSGPU.cpp */
 extern void mt6781_cpufreq_link(const char *args, char *out, size_t outLen);   /* osfmk/arm64/mt6781_cpufreq.c */
-extern void mapple_disp_link(const char *args, char *out, size_t outLen);      /* iokit/Kernel/arm/MappleFramebuffer.cpp */
-extern int mapple_console_muted;                                             /* osfmk/console/serial_console.c */
+extern void mios_disp_link(const char *args, char *out, size_t outLen);      /* iokit/Kernel/arm/MiOSFramebuffer.cpp */
+extern int mios_console_muted;                                             /* osfmk/console/serial_console.c */
 
 extern void bq27z561_usb_changed(void);                                  /* BQ27Z561Battery.cpp: poll now */
 
@@ -322,7 +322,7 @@ usblink_host_configured(void)
 	return vl.configured && vl.tool_active ? 1 : 0;
 }
 
-/* kern.mapple_linkstate (mapple_sysctl.c), USBLINK_STATE: 0 no host, 1 configured (standard), 2 Mapple link active. */
+/* kern.mios_linkstate (mios_sysctl.c), USBLINK_STATE: 0 no host, 1 configured (standard), 2 MiOS link active. */
 int
 usblink_state(void)
 {
@@ -336,7 +336,7 @@ vl_tool_set(bool active)
 		return;
 	}
 	vl.tool_active = active;
-	printf("LINK: host tool %s\n", active ? "active (Mapple link)" : "gone");
+	printf("LINK: host tool %s\n", active ? "active (MiOS link)" : "gone");
 	bq27z561_usb_changed();
 }
 
@@ -388,7 +388,7 @@ static uint8_t vl_cfg_desc[32] = {
 	7, 5, 0x81, 2, 0x00, 0x02, 0,                   /* bulk IN 1, 512 */
 	7, 5, 0x01, 2, 0x00, 0x02, 0,                   /* bulk OUT 1, 512 */
 };
-static const char *const vl_strings[] = { NULL, "ios-viva", "Mapple link", "0001" };
+static const char *const vl_strings[] = { NULL, "ios-viva", "MiOS link", "0001" };
 
 /* std persona (0182): 05ac:12a8 like an iPhone, PTP + usbmux + link. */
 static const uint8_t vl_std_dev_desc[18] = {
@@ -404,13 +404,13 @@ static uint8_t vl_std_cfg_desc[85] = {
 	9, 4, 1, 0, 2, 0xff, 0xfe, 0x02, 5,             /* usbmux */
 	7, 5, 0x84, 2, 0x00, 0x02, 0,                   /* bulk IN 4 */
 	7, 5, 0x04, 2, 0x00, 0x02, 0,                   /* bulk OUT 4 */
-	9, 4, 2, 0, 2, 0xff, 0x56, 0x01, 6,             /* Mapple link */
+	9, 4, 2, 0, 2, 0xff, 0x56, 0x01, 6,             /* MiOS link */
 	7, 5, 0x81, 2, 0x00, 0x02, 0,                   /* bulk IN 1 */
 	7, 5, 0x01, 2, 0x00, 0x02, 0,                   /* bulk OUT 1 */
 };
 static const uint8_t vl_std_bulk_mps_at[] = { 22, 29, 52, 59, 75, 82 };  /* wMaxPacketSize of the bulk endpoints */
 static const char *const vl_std_strings[] = { NULL, "Apple Inc.", "iPhone", NULL /* serial */, "PTP",
-	                                      "Apple USB Multiplexor", "Mapple link" };
+	                                      "Apple USB Multiplexor", "MiOS link" };
 #define VL_MS_VENDOR    0x50            /* Microsoft OS descriptor vendor code */
 static const uint8_t vl_ms_os_string[18] = {
 	18, 3, 'M', 0, 'S', 0, 'F', 0, 'T', 0, '1', 0, '0', 0, '0', 0, VL_MS_VENDOR, 0,
@@ -539,7 +539,7 @@ static struct {
 	uint32_t    len;
 } vf_ev[VF_EVENTS];
 static uint32_t vf_ev_head, vf_ev_tail;
-LCK_GRP_DECLARE(vf_grp, "mp_usblink");
+LCK_GRP_DECLARE(vf_grp, "mi_usblink");
 LCK_MTX_DECLARE(vf_mtx, &vf_grp);
 
 /* Drop everything queued in both directions; read() reports err once. vf_mtx held. */
@@ -833,8 +833,8 @@ vl_arg(char **p, uint64_t *v)
 
 /* ---- files: push (host -> phone) and pull (phone -> host) ---- */
 
-extern int mapple_kern_rename(const char *from, const char *to);        /* bsd/vfs/vfs_syscalls.c */
-extern int mapple_kern_mkdir(const char *path, int mode);
+extern int mios_kern_rename(const char *from, const char *to);        /* bsd/vfs/vfs_syscalls.c */
+extern int mios_kern_mkdir(const char *path, int mode);
 
 #define VL_PUSH_BUF     (64u << 10)
 #define VL_PUSH_MAX     (512ull << 20)
@@ -926,7 +926,7 @@ vl_push_finish(const char *why)
 	}
 	int err = 0;
 	if (why == NULL) {
-		err = mapple_kern_rename(vpush.tmp, vpush.path);
+		err = mios_kern_rename(vpush.tmp, vpush.path);
 		if (err) {
 			why = "rename failed";
 		}
@@ -951,7 +951,7 @@ vl_push_start(char *rest)
 {
 	uint64_t size, mode, fnv;
 	if (!vl_arg(&rest, &size) || !vl_arg(&rest, &mode) || !vl_arg(&rest, &fnv)) {
-		vl_reply("usage: push SIZE MODE FNV1A PATH (tools/mapple-link.py push LOCAL PATH [MODE])\n");
+		vl_reply("usage: push SIZE MODE FNV1A PATH (tools/mios-link.py push LOCAL PATH [MODE])\n");
 		return;
 	}
 	while (*rest == ' ') {
@@ -978,7 +978,7 @@ vl_push_start(char *rest)
 		for (char *p = dir + 1; *p; p++) {
 			if (*p == '/') {
 				*p = 0;
-				(void)mapple_kern_mkdir(dir, 0755);
+				(void)mios_kern_mkdir(dir, 0755);
 				*p = '/';
 			}
 		}
@@ -1114,14 +1114,14 @@ vl_pull_chunk(uint8_t *out, uint32_t max)
 	return n;
 }
 
-/* ---- /dev/mapplelink: commands for mappled, its output back ---- */
+/* ---- /dev/mioslink: commands for miosd, its output back ---- */
 
-LCK_GRP_DECLARE(vl_mappled_grp, "mapplelink");
-LCK_MTX_DECLARE(vl_mappled_mtx, &vl_mappled_grp);
+LCK_GRP_DECLARE(vl_miosd_grp, "mioslink");
+LCK_MTX_DECLARE(vl_miosd_mtx, &vl_miosd_grp);
 #define VL_OUT_RING     (64u << 10)
-static char     vd_cmds[4096];          /* "ID TEXT\n" lines for mappled */
+static char     vd_cmds[4096];          /* "ID TEXT\n" lines for miosd */
 static uint32_t vd_cmd_len;
-static uint8_t  vd_out[VL_OUT_RING];    /* mappled output, streamed as 'O' frames */
+static uint8_t  vd_out[VL_OUT_RING];    /* miosd output, streamed as 'O' frames */
 static uint32_t vd_out_head, vd_out_tail;       /* free-running */
 static uint64_t vd_out_dropped;
 static uint32_t vd_next_id = 1, vd_readers;
@@ -1129,29 +1129,29 @@ static int      vd_pid;
 static bool     vd_node;
 
 static int
-mapplelink_open(__unused dev_t dev, __unused int flags, __unused int devtype, proc_t p)
+mioslink_open(__unused dev_t dev, __unused int flags, __unused int devtype, proc_t p)
 {
-	lck_mtx_lock(&vl_mappled_mtx);
+	lck_mtx_lock(&vl_miosd_mtx);
 	vd_pid = proc_pid(p);
-	lck_mtx_unlock(&vl_mappled_mtx);
+	lck_mtx_unlock(&vl_miosd_mtx);
 	return 0;
 }
 
 static int
-mapplelink_close(__unused dev_t dev, __unused int flags, __unused int devtype, __unused proc_t p)
+mioslink_close(__unused dev_t dev, __unused int flags, __unused int devtype, __unused proc_t p)
 {
 	return 0;
 }
 
 /* One command line per read (blocks until there is one). */
 static int
-mapplelink_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
+mioslink_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 {
 	int err = 0;
-	lck_mtx_lock(&vl_mappled_mtx);
+	lck_mtx_lock(&vl_miosd_mtx);
 	vd_readers++;
 	while (vd_cmd_len == 0 && err == 0) {
-		err = msleep(&vd_cmd_len, &vl_mappled_mtx, PCATCH | PSOCK, "mapplelink", NULL);
+		err = msleep(&vd_cmd_len, &vl_miosd_mtx, PCATCH | PSOCK, "mioslink", NULL);
 	}
 	vd_readers--;
 	if (err == 0) {
@@ -1165,12 +1165,12 @@ mapplelink_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 		memmove(vd_cmds, vd_cmds + n, vd_cmd_len - n);
 		vd_cmd_len -= n;
 	}
-	lck_mtx_unlock(&vl_mappled_mtx);
+	lck_mtx_unlock(&vl_miosd_mtx);
 	return err;
 }
 
 static int
-mapplelink_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
+mioslink_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 {
 	char chunk[512];
 	int err = 0;
@@ -1180,7 +1180,7 @@ mapplelink_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 		if (err) {
 			break;
 		}
-		lck_mtx_lock(&vl_mappled_mtx);
+		lck_mtx_lock(&vl_miosd_mtx);
 		for (int i = 0; i < n; i++) {
 			if (vd_out_head - vd_out_tail >= VL_OUT_RING) {
 				vd_out_dropped += (uint64_t)(n - i);
@@ -1188,18 +1188,18 @@ mapplelink_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 			}
 			vd_out[vd_out_head++ % VL_OUT_RING] = (uint8_t)chunk[i];
 		}
-		lck_mtx_unlock(&vl_mappled_mtx);
+		lck_mtx_unlock(&vl_miosd_mtx);
 	}
 	return err;
 }
 
-static const struct cdevsw mapplelink_cdevsw = {
-	.d_open = mapplelink_open, .d_close = mapplelink_close, .d_read = mapplelink_read, .d_write = mapplelink_write,
+static const struct cdevsw mioslink_cdevsw = {
+	.d_open = mioslink_open, .d_close = mioslink_close, .d_read = mioslink_read, .d_write = mioslink_write,
 	.d_ioctl = eno_ioctl, .d_stop = eno_stop, .d_reset = eno_reset, .d_ttys = NULL, .d_select = eno_select,
 	.d_mmap = eno_mmap, .d_strategy = eno_strat, .d_type = 0
 };
 
-/* ---- /dev/linkptp (minor 0), /dev/linkmux (minor 1): the std persona's functions for mapple-usbd ---- */
+/* ---- /dev/linkptp (minor 0), /dev/linkmux (minor 1): the std persona's functions for mios-usbd ---- */
 
 struct usblink_serial { char s[64]; };
 struct usblink_event { uint32_t len; uint8_t data[64]; };
@@ -1262,7 +1262,7 @@ vf_read(dev_t dev, struct uio *uio, __unused int ioflag)
 			if (f->rx_head != f->rx_tail) {
 				break;
 			}
-			err = msleep(&f->rx_head, &vf_mtx, PCATCH | PSOCK, "mp_usblink", NULL);
+			err = msleep(&f->rx_head, &vf_mtx, PCATCH | PSOCK, "mi_usblink", NULL);
 			if (err) {
 				break;
 			}
@@ -1537,19 +1537,19 @@ vl_persona_std(void)
 	wr8(vl.musb, MUSB_POWER, POWER_HSENAB | POWER_SOFTCONN);
 }
 
-/* Once the root is mounted (devfs is up): /dev/mapplelink, root only. */
+/* Once the root is mounted (devfs is up): /dev/mioslink, root only. */
 static void
-vl_mappled_node(void)
+vl_miosd_node(void)
 {
 	if (vd_node || rootvnode == NULLVP) {
 		return;
 	}
 	vd_node = true;
-	int major = cdevsw_add(-1, &mapplelink_cdevsw);
-	if (major < 0 || devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0600, "mapplelink") == NULL) {
-		printf("LINK: no /dev/mapplelink (major %d)\n", major);
+	int major = cdevsw_add(-1, &mioslink_cdevsw);
+	if (major < 0 || devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0600, "mioslink") == NULL) {
+		printf("LINK: no /dev/mioslink (major %d)\n", major);
 	} else if (devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0600, "vivalink") != NULL) {
-		printf("LINK: /dev/vivalink is now /dev/mapplelink (the old name goes at release 1)\n");
+		printf("LINK: /dev/vivalink is now /dev/mioslink (the old name goes at release 1)\n");
 	}
 	/* std persona functions (0182) */
 	for (unsigned i = 0; i < 2; i++) {
@@ -1568,31 +1568,31 @@ vl_mappled_node(void)
 	}
 }
 
-/* Queue "ID TEXT" for mappled; 0 if nobody reads or the queue is full. */
+/* Queue "ID TEXT" for miosd; 0 if nobody reads or the queue is full. */
 static uint32_t
-vl_mappled_send(const char *text)
+vl_miosd_send(const char *text)
 {
 	uint32_t id = 0;
-	lck_mtx_lock(&vl_mappled_mtx);
+	lck_mtx_lock(&vl_miosd_mtx);
 	size_t need = strlen(text) + 16;
 	if (vd_readers > 0 && vd_cmd_len + need < sizeof(vd_cmds)) {
 		id = vd_next_id++;
 		vd_cmd_len += (uint32_t)snprintf(vd_cmds + vd_cmd_len, sizeof(vd_cmds) - vd_cmd_len, "%u %s\n", id, text);
 		wakeup(&vd_cmd_len);
 	}
-	lck_mtx_unlock(&vl_mappled_mtx);
+	lck_mtx_unlock(&vl_miosd_mtx);
 	return id;
 }
 
 static uint32_t
-vl_mappled_out(uint8_t *out, uint32_t max)
+vl_miosd_out(uint8_t *out, uint32_t max)
 {
-	lck_mtx_lock(&vl_mappled_mtx);
+	lck_mtx_lock(&vl_miosd_mtx);
 	uint32_t n = MIN(max, vd_out_head - vd_out_tail);
 	for (uint32_t i = 0; i < n; i++) {
 		out[i] = vd_out[vd_out_tail++ % VL_OUT_RING];
 	}
-	lck_mtx_unlock(&vl_mappled_mtx);
+	lck_mtx_unlock(&vl_miosd_mtx);
 	return n;
 }
 
@@ -1610,24 +1610,24 @@ vl_mappled_out(uint8_t *out, uint32_t max)
  *   i2c8w BUS DEV REG B..  write bytes (max 7) to 8-bit register REG of device DEV on I2C bus BUS
  *   bat [poll|lpm on|off]  battery (BQ27Z561Battery.cpp): gauge, charger registers, Low Power Mode
  *   wifi [status|detect|on|wmt|fw|cap|off]  CONNSYS (mt6631_wifi.c): state (read only), A-die detection, power on with RAM patches / off
- *   md [status|tags|tag NAME|dt PATH]  the modem as LK left it (mt6855_ccci.c, mp_md=1; read only)
- *   torch [status|on|off]  the flash LED (mtk_torch.c, mp_torch_steps=1 for on): Android's 50 mA, 30 s at most
+ *   md [status|tags|tag NAME|dt PATH]  the modem as LK left it (mt6855_ccci.c, mi_md=1; read only)
+ *   torch [status|on|off]  the flash LED (mtk_torch.c, mi_torch_steps=1 for on): Android's 50 mA, 30 s at most
  *   touch                  the touch chip's counters since boot and its INT line now (ILI7807S.cpp; read only)
  *   bt [status|on|up]  Bluetooth (mtk_bt.c, after wifi wmt): state (read only), function on + HCI probe, bridge to bluetoothd
- *   gpu [ARGS]        Mali driver (MappleGPU.cpp): status, mfg, on, off, regs, freq, selftest [fault], probe, publish
+ *   gpu [ARGS]        Mali driver (MiOSGPU.cpp): status, mfg, on, off, regs, freq, selftest [fault], probe, publish
  *   cpu [ARGS]        CPU DVFS (mt6781_cpufreq.c): status, gov on|off, set|max ll|big|cci MHz, fast on|off, reset
  *   push SIZE MODE FNV PATH  receive a file (raw OUT data follows; written to PATH.linkpush, renamed when
  *                     its FNV-1a matches; missing directories are created)
  *   pull PATH         send a file ('F' frames)
- *   disp [ARGS]       display (MappleFramebuffer.cpp): status, regs (read only), scanout on|off
- *   run ARGS..        run a program through mappled (output as 'O' frames, "[ID] exit N" at the end)
- *   mappled TEXT        any other mappled command (ps, kill ID, tests)
- *   console [on|off]  kernel text on the screen (off from the GUI's first frame with mp_fb_noconsole=1)
+ *   disp [ARGS]       display (MiOSFramebuffer.cpp): status, regs (read only), scanout on|off
+ *   run ARGS..        run a program through miosd (output as 'O' frames, "[ID] exit N" at the end)
+ *   miosd TEXT        any other miosd command (ps, kill ID, tests)
+ *   console [on|off]  kernel text on the screen (off from the GUI's first frame with mi_fb_noconsole=1)
  *   panic [TEXT]      panic (to test the panic path)
  *   reboot            watchdog software reset (back through preloader/LK)
  * peek/poke have no guard: an address in a gated block can hang the bus.
  */
-/* "stat" (also kern.mapple_link, bsd/dev/mapple_sysctl.c): uptime, link and log counters. */
+/* "stat" (also kern.mios_link, bsd/dev/mios_sysctl.c): uptime, link and log counters. */
 void usblink_stat(char *out, size_t len);
 
 void
@@ -1643,12 +1643,12 @@ usblink_stat(char *out, size_t len)
 #define ST(...) do { if (o < len) o += (size_t)snprintf(out + o, len - o, __VA_ARGS__); } while (0)
 	ST("uptime %llu ms, %s speed, address %u\n", ns / NSEC_PER_MSEC, vl.hs ? "high" : "full",
 	    vl.musb ? rd8(vl.musb, MUSB_FADDR) : 0);
-	ST("log: total %llu bytes, sent up to %llu (%llu bytes this link)\n", mapple_log_position(), vl.log_pos,
+	ST("log: total %llu bytes, sent up to %llu (%llu bytes this link)\n", mios_log_position(), vl.log_pos,
 	    vl.log_bytes);
 	ST("usb: %llu resets, %llu setups, %llu commands, %llu IN packets, %llu OUT packets\n", vl.resets, vl.setups,
 	    vl.cmds, vl.tx_pkts, vl.rx_pkts);
-	ST("persona %s (%s), host %s, Mapple link %s (%llu heartbeats)\n", vl.persona == P_STD ? "std 05ac:12a8" :
-	    "link 1209:0002", vl.std_allowed ? (vl.want_std ? "attached" : "waiting for mapple-usbd") : "mp_usblink_std=0",
+	ST("persona %s (%s), host %s, MiOS link %s (%llu heartbeats)\n", vl.persona == P_STD ? "std 05ac:12a8" :
+	    "link 1209:0002", vl.std_allowed ? (vl.want_std ? "attached" : "waiting for mios-usbd") : "mi_usblink_std=0",
 	    vl.configured ? "configured" : "none", vl.tool_active ? "active" : "inactive", vl.heartbeats);
 	for (unsigned i = 0; i < 2; i++) {
 		ST("%s: %s, out %llu bytes / %llu transfers (%u queued), in %llu bytes / %llu transfers (%u queued), "
@@ -1656,8 +1656,8 @@ usblink_stat(char *out, size_t len)
 		    vfn[i].rx_head - vfn[i].rx_tail, vfn[i].tx_bytes, vfn[i].tx_xfers, vfn[i].tx_head - vfn[i].tx_tail,
 		    vfn[i].resets);
 	}
-	ST("mappled: %s (last opener pid %d), %llu output bytes dropped%s\n", vd_readers ? "waiting for commands" :
-	    "not reading", vd_pid, vd_out_dropped, vd_node ? "" : ", /dev/mapplelink not created yet");
+	ST("miosd: %s (last opener pid %d), %llu output bytes dropped%s\n", vd_readers ? "waiting for commands" :
+	    "not reading", vd_pid, vd_out_dropped, vd_node ? "" : ", /dev/mioslink not created yet");
 #undef ST
 }
 
@@ -1740,7 +1740,7 @@ vl_command(void)
 			while (n < 6 && vl_arg(&rest, &b)) {
 				w[2 + n++] = (uint8_t)b;
 			}
-			int err = mapple_i2c_xfer((uint8_t)a, w, 2 + (uint32_t)n, NULL, 0);
+			int err = mios_i2c_xfer((uint8_t)a, w, 2 + (uint32_t)n, NULL, 0);
 			vl_reply("i2c 0x%02llx 0x%04llx <- %llu bytes: %s\n", a, v, n, err ? "error" : "ok");
 		} else {
 			(void)vl_arg(&rest, &n);
@@ -1749,7 +1749,7 @@ vl_command(void)
 				uint32_t k = (uint32_t)MIN(8ull, n - off);
 				w[0] = (uint8_t)((v + off) >> 8);
 				w[1] = (uint8_t)(v + off);
-				if (mapple_i2c_xfer((uint8_t)a, w, 2, r, k)) {
+				if (mios_i2c_xfer((uint8_t)a, w, 2, r, k)) {
 					vl_reply("i2c 0x%02llx 0x%04llx: error\n", a, v + off);
 					break;
 				}
@@ -1767,7 +1767,7 @@ vl_command(void)
 			while (n < 7 && vl_arg(&rest, &b)) {
 				w[1 + n++] = (uint8_t)b;
 			}
-			int err = mapple_i2c_xfer_bus((uint32_t)b8, (uint8_t)a, w, 1 + (uint32_t)n, NULL, 0);
+			int err = mios_i2c_xfer_bus((uint32_t)b8, (uint8_t)a, w, 1 + (uint32_t)n, NULL, 0);
 			vl_reply("i2c%llu 0x%02llx 0x%02llx <- %llu bytes: %s\n", b8, a, v, n, err ? "error" : "ok");
 		} else {
 			(void)vl_arg(&rest, &n);
@@ -1775,7 +1775,7 @@ vl_command(void)
 			for (uint64_t off = 0; off < n; off += 8) {
 				uint32_t k = (uint32_t)MIN(8ull, n - off);
 				w[0] = (uint8_t)(v + off);
-				if (mapple_i2c_xfer_bus((uint32_t)b8, (uint8_t)a, w, 1, r, k)) {
+				if (mios_i2c_xfer_bus((uint32_t)b8, (uint8_t)a, w, 1, r, k)) {
 					vl_reply("i2c%llu 0x%02llx 0x%02llx: error\n", b8, a, v + off);
 					break;
 				}
@@ -1803,7 +1803,7 @@ vl_command(void)
 		mtk_cam_link(rest, cam_reply, sizeof(cam_reply));
 		vl_reply("%s", cam_reply);
 	} else if (IS("touch") && !strcmp(rest, " wake-test")) {
-		vl_reply("%s\n", mapple_hid_test_wake_tap() ? "Wake tap delivered" : "Wake tap unavailable");
+		vl_reply("%s\n", mios_hid_test_wake_tap() ? "Wake tap delivered" : "Wake tap unavailable");
 	} else if (IS("touch") && !strncmp(rest, " swipe ", 7)) {
 		uint64_t x0, y0, x1, y1, ms;
 		rest += 6;
@@ -1812,12 +1812,12 @@ vl_command(void)
 		    y0 > 2399 || y1 > 2399 || ms < 40 || ms > 1000) {
 			vl_reply("usage: touch swipe X0 Y0 X1 Y1 MS (panel coordinates, 40..1000 ms)\n");
 		} else {
-			vl_reply("%s\n", mapple_hid_test_swipe((int)x0, (int)y0, (int)x1, (int)y1, (unsigned)ms) ?
+			vl_reply("%s\n", mios_hid_test_swipe((int)x0, (int)y0, (int)x1, (int)y1, (unsigned)ms) ?
 			    "Touch gesture delivered" : "Touch gesture skipped or canceled (asleep or physical contact)");
 		}
 	} else if (IS("touch")) {
 		static char touch_reply[512];
-		mapple_touch_link(touch_reply, sizeof(touch_reply));
+		mios_touch_link(touch_reply, sizeof(touch_reply));
 		vl_reply("%s", touch_reply);
 	} else if (IS("bt")) {
 		static char bt_reply[256];
@@ -1833,31 +1833,31 @@ vl_command(void)
 		vl_reply("%s", cpu_reply);
 	} else if (IS("gpu")) {
 		static char gpu_reply[4000];  /* vl.reply holds 4096 */
-		mapple_gpu_link(rest, gpu_reply, sizeof(gpu_reply));
+		mios_gpu_link(rest, gpu_reply, sizeof(gpu_reply));
 		vl_reply("%s", gpu_reply);
 	} else if (IS("disp")) {
 		static char disp_reply[4000];
-		mapple_disp_link(rest, disp_reply, sizeof(disp_reply));
+		mios_disp_link(rest, disp_reply, sizeof(disp_reply));
 		vl_reply("%s", disp_reply);
 	} else if (IS("push")) {
 		vl_push_start(rest);
 	} else if (IS("pull")) {
 		vl_pull_start(rest);
-	} else if (IS("run") || IS("mappled")) {
+	} else if (IS("run") || IS("miosd")) {
 		char line[480];
 		while (*rest == ' ') {
 			rest++;
 		}
 		snprintf(line, sizeof(line), "%s%s", IS("run") ? "run " : "", rest);
-		uint32_t id = *rest ? vl_mappled_send(line) : 0;
+		uint32_t id = *rest ? vl_miosd_send(line) : 0;
 		if (id) {
-			vl_reply("mappled: %u queued (pid %d)\n", id, vd_pid);
+			vl_reply("miosd: %u queued (pid %d)\n", id, vd_pid);
 		} else {
-			vl_reply("mappled: not running (no reader on /dev/mapplelink%s) or nothing to send\n",
+			vl_reply("miosd: not running (no reader on /dev/mioslink%s) or nothing to send\n",
 			    vd_node ? "" : ", not created yet");
 		}
 	} else if (IS("rewind")) {
-		uint64_t total = mapple_log_position(), back = UINT64_MAX;
+		uint64_t total = mios_log_position(), back = UINT64_MAX;
 		(void)vl_arg(&rest, &back);
 		vl.log_pos = back >= total ? 0 : total - back;
 		vl_reply("log rewound to %llu\n", vl.log_pos);
@@ -1866,11 +1866,11 @@ vl_command(void)
 			rest++;
 		}
 		if (strncmp(rest, "on", 2) == 0) {
-			mapple_console_muted = 0;
+			mios_console_muted = 0;
 		} else if (strncmp(rest, "off", 3) == 0) {
-			mapple_console_muted = 1;
+			mios_console_muted = 1;
 		}
-		vl_reply("screen console %s (the link log gets everything either way)\n", mapple_console_muted ? "off" : "on");
+		vl_reply("screen console %s (the link log gets everything either way)\n", mios_console_muted ? "off" : "on");
 	} else if (IS("panic")) {
 		while (*rest == ' ') {
 			rest++;
@@ -1883,7 +1883,7 @@ vl_command(void)
 			delay(5000);
 		}
 	} else if (IS("help")) {
-		vl_reply("ping | stat | peek PA [WORDS] | poke PA VALUE | pmic ADDR [N] | i2c DEV REG N | i2cw DEV REG B.. | i2c8[w] BUS DEV REG N|B.. | bat [poll|lpm on|off] | wifi [status|detect|on|wmt|fw|cap|off] | bt [status|on|up] | torch [status|on|off] | md [status|tags|tag NAME|dt PATH] | cam [status|power] | touch | cpu [status|gov on|off|set|max ll|big|cci MHz|fast on|off] | gpu [status|mfg|on|off|regs|freq [MHz]|selftest [fault]|probe|publish] | disp [regs|scanout on|off] | push SIZE MODE FNV PATH | pull PATH | run ARGS.. | mappled ps|kill ID|tests | rewind [BYTES] | console [on|off] | panic [TEXT] | reboot\n");
+		vl_reply("ping | stat | peek PA [WORDS] | poke PA VALUE | pmic ADDR [N] | i2c DEV REG N | i2cw DEV REG B.. | i2c8[w] BUS DEV REG N|B.. | bat [poll|lpm on|off] | wifi [status|detect|on|wmt|fw|cap|off] | bt [status|on|up] | torch [status|on|off] | md [status|tags|tag NAME|dt PATH] | cam [status|power] | touch | cpu [status|gov on|off|set|max ll|big|cci MHz|fast on|off] | gpu [status|mfg|on|off|regs|freq [MHz]|selftest [fault]|probe|publish] | disp [regs|scanout on|off] | push SIZE MODE FNV PATH | pull PATH | run ARGS.. | miosd ps|kill ID|tests | rewind [BYTES] | console [on|off] | panic [TEXT] | reboot\n");
 	} else {
 		vl_reply("unknown command: %s (try help)\n", c);
 	}
@@ -1918,10 +1918,10 @@ vl_tx(void)
 		vl.reply_end = false;
 		n = 0;
 		type = 'E';
-	} else if ((n = vl_mappled_out(pkt + 4, room)) > 0) {
+	} else if ((n = vl_miosd_out(pkt + 4, room)) > 0) {
 		type = 'O';
 	} else {
-		n = mapple_log_copy(&vl.log_pos, (char *)pkt + 4, room);
+		n = mios_log_copy(&vl.log_pos, (char *)pkt + 4, room);
 		if (n == 0) {
 			return false;
 		}
@@ -2015,7 +2015,7 @@ vl_thread(void *arg __unused, wait_result_t wr __unused)
 		if ((tx & 1) || (vl.ep0 == EP0_IDLE && (rd16(vl.musb, MUSB_CSR0) & CSR0_RXPKTRDY))) {
 			vl_ep0();
 		}
-		vl_mappled_node();
+		vl_miosd_node();
 		if (vpush.active && vl_now_ms() - vpush.last_ms > VL_PUSH_IDLE_MS) {
 			vl_push_finish("no data for 10 s");
 		}
@@ -2050,14 +2050,14 @@ usblink_start(vm_offset_t tphy, vm_offset_t musb)
 	thread_t thread;
 
 	vl.musb = musb;
-	vl.toprgu = ml_io_map((vm_offset_t)mapple_toprgu_pa(), 0x1000);
+	vl.toprgu = ml_io_map((vm_offset_t)mios_toprgu_pa(), 0x1000);
 	vl.log_pos = 0;                 /* whole ring: the boot so far */
 	uint32_t std = 1;
-	PE_parse_boot_argn_alias("mp_usblink_std", "vivausbstd", &std, sizeof(std));
+	PE_parse_boot_argn_alias("mi_usblink_std", "vivausbstd", &std, sizeof(std));
 	vl.std_allowed = std != 0;
 	strlcpy(vl.serial, "0000000000000000000000000000000000000000", sizeof(vl.serial));
 	printf("LINK: FIFO RAM %u bytes, standard persona %s\n", 4u << (rd8(musb, MUSB_RAMINFO) & 0xf),
-	    vl.std_allowed ? "when mapple-usbd attaches" : "off (mp_usblink_std=0)");
+	    vl.std_allowed ? "when mios-usbd attaches" : "off (mi_usblink_std=0)");
 
 	/* T-PHY u2: MediaTek usb_phy_recover (leave suspend, USB function, no BC1.1) */
 	clr32(tphy, U3P_USBPHYACR7, 1u << 12);          /* PUPD_BIST_EN */

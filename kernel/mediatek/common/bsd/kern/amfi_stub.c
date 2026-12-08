@@ -7,7 +7,7 @@
  *
  * Entitlements: when a code signature is added, its XML entitlements blob
  * (already checked against the code directory) is parsed into a
- * MappleEntitlements object (iokit/Kernel/arm/MappleEntitlements.cpp), set as
+ * MiOSEntitlements object (iokit/Kernel/arm/MiOSEntitlements.cpp), set as
  * the blob's csb_entitlements, and every query is answered from it. DER-only
  * signatures get none. Code signature and page hash validation stay with the
  * kernel. Trust caches remain unavailable (no Image4), so the TrustCache
@@ -39,14 +39,14 @@
 #include <sys/vnode.h>
 #include <security/mac_policy.h>
 
-/* iokit/Kernel/arm/MappleEntitlements.cpp */
-void *mapple_entitlements_create(const CS_GenericBlob *blob, size_t blob_len);
-void *mapple_entitlements_copy_dict(const void *ent);
-bool mapple_entitlements_copy_xml(const void *ent, CS_GenericBlob **out);
-bool mapple_entitlements_bool(const void *ent, const char *name);
-bool mapple_entitlements_string(const void *ent, const char *name, const char *value);
-void *mapple_entitlements_copy_object(const void *ent, const char *name);
-unsigned int mapple_entitlements_count(const void *ent);
+/* iokit/Kernel/arm/MiOSEntitlements.cpp */
+void *mios_entitlements_create(const CS_GenericBlob *blob, size_t blob_len);
+void *mios_entitlements_copy_dict(const void *ent);
+bool mios_entitlements_copy_xml(const void *ent, CS_GenericBlob **out);
+bool mios_entitlements_bool(const void *ent, const char *name);
+bool mios_entitlements_string(const void *ent, const char *name, const char *value);
+void *mios_entitlements_copy_object(const void *ent, const char *name);
+unsigned int mios_entitlements_count(const void *ent);
 extern void osobject_release(void *object);
 
 /* boot-arg amfi_stub_debug=1: log the entitlements attached to each signature. */
@@ -54,7 +54,7 @@ static TUNABLE(uint32_t, amfi_stub_debug, "amfi_stub_debug", 0);
 
 /* The entitlements object of a process's main binary, or NULL. */
 static void *
-mapple_proc_entitlements(proc_t proc)
+mios_proc_entitlements(proc_t proc)
 {
 	struct cs_blob *blob = csproc_get_blob(proc);
 	return blob != NULL ? csblob_os_entitlements_get(blob) : NULL;
@@ -69,7 +69,7 @@ amfi_stub_entitlements_invalidate(__unused void *os_entitlements)
 static void *
 amfi_stub_entitlements_as_dict(void *os_entitlements)
 {
-	return mapple_entitlements_copy_dict(os_entitlements);
+	return mios_entitlements_copy_dict(os_entitlements);
 }
 
 static CEError_t
@@ -90,7 +90,7 @@ amfi_stub_entitlements_get_transmuted(__unused void *os_entitlements,
 static bool
 amfi_stub_entitlements_get_xml(void *os_entitlements, CS_GenericBlob **blob)
 {
-	return mapple_entitlements_copy_xml(os_entitlements, blob);
+	return mios_entitlements_copy_xml(os_entitlements, blob);
 }
 
 static bool
@@ -142,7 +142,7 @@ amfi_stub_attach_entitlements(struct cs_blob *code_signing_blob)
 	if (xml == NULL) {
 		return;                 /* no XML entitlements */
 	}
-	void *ent = mapple_entitlements_create(xml, xml_len);
+	void *ent = mios_entitlements_create(xml, xml_len);
 	if (ent == NULL) {
 		printf("AMFI: %s: unreadable entitlements (%zu bytes), granting none\n",
 		    csblob_get_identity(code_signing_blob), xml_len);
@@ -151,10 +151,10 @@ amfi_stub_attach_entitlements(struct cs_blob *code_signing_blob)
 	if (amfi_stub_debug) {
 		/* The test keys only exist in tools/mkinit.py test signatures. */
 		printf("AMFI: %s: %u entitlements (test: bool %d string %d array %d)\n",
-		    csblob_get_identity(code_signing_blob), mapple_entitlements_count(ent),
-		    mapple_entitlements_bool(ent, "com.apple.private.mapple.test-bool"),
-		    mapple_entitlements_string(ent, "com.apple.private.mapple.test-string", "hello"),
-		    mapple_entitlements_string(ent, "com.apple.private.mapple.test-array", "two"));
+		    csblob_get_identity(code_signing_blob), mios_entitlements_count(ent),
+		    mios_entitlements_bool(ent, "com.apple.private.mios.test-bool"),
+		    mios_entitlements_string(ent, "com.apple.private.mios.test-string", "hello"),
+		    mios_entitlements_string(ent, "com.apple.private.mios.test-array", "two"));
 	}
 	csblob_os_entitlements_set(code_signing_blob, ent);    /* takes a reference */
 	osobject_release(ent);
@@ -171,20 +171,20 @@ amfi_stub_adjust_without_monitor(__unused void *os_entitlements,
 static kern_return_t
 amfi_stub_query_boolean(const void *os_entitlements, const char *entitlement_name)
 {
-	return mapple_entitlements_bool(os_entitlements, entitlement_name) ? KERN_SUCCESS : KERN_DENIED;
+	return mios_entitlements_bool(os_entitlements, entitlement_name) ? KERN_SUCCESS : KERN_DENIED;
 }
 
 static kern_return_t
 amfi_stub_query_boolean_with_proc(const proc_t proc, const char *entitlement_name)
 {
-	return amfi_stub_query_boolean(mapple_proc_entitlements(proc), entitlement_name);
+	return amfi_stub_query_boolean(mios_proc_entitlements(proc), entitlement_name);
 }
 
 static kern_return_t
 amfi_stub_query_string(const void *os_entitlements,
     const char *entitlement_name, const char *entitlement_value)
 {
-	return mapple_entitlements_string(os_entitlements, entitlement_name, entitlement_value) ?
+	return mios_entitlements_string(os_entitlements, entitlement_name, entitlement_value) ?
 	       KERN_SUCCESS : KERN_DENIED;
 }
 
@@ -192,7 +192,7 @@ static kern_return_t
 amfi_stub_query_string_with_proc(const proc_t proc,
     const char *entitlement_name, const char *entitlement_value)
 {
-	return amfi_stub_query_string(mapple_proc_entitlements(proc), entitlement_name,
+	return amfi_stub_query_string(mios_proc_entitlements(proc), entitlement_name,
 	           entitlement_value);
 }
 
@@ -200,7 +200,7 @@ static kern_return_t
 amfi_stub_copy_object(const void *os_entitlements,
     const char *entitlement_name, void **entitlement_object)
 {
-	void *obj = mapple_entitlements_copy_object(os_entitlements, entitlement_name);
+	void *obj = mios_entitlements_copy_object(os_entitlements, entitlement_name);
 	if (entitlement_object) {
 		*entitlement_object = obj;
 	} else if (obj) {
@@ -213,7 +213,7 @@ static kern_return_t
 amfi_stub_copy_object_with_proc(const proc_t proc,
     const char *entitlement_name, void **entitlement_object)
 {
-	return amfi_stub_copy_object(mapple_proc_entitlements(proc), entitlement_name,
+	return amfi_stub_copy_object(mios_proc_entitlements(proc), entitlement_name,
 	           entitlement_object);
 }
 
@@ -284,24 +284,24 @@ amfi_stub_vnode_check_signature(struct vnode *vp, __unused struct label *label,
  * "profile not found"). MT6781 runs without a sandbox: operations succeed
  * (checks allow, profile init is accepted). An extension (op 5) is a token
  * naming its class and path, and consuming one (op 6) gives a handle: tccd
- * grants Photos access to assetsd through one (boot-arg mp_sbx_ext=0: both
+ * grants Photos access to assetsd through one (boot-arg mi_sbx_ext=0: both
  * fail with ENOENT, as before). A container path (op 4) is the
  * home of the process's user: PlugInKit aborts an extension whose container
  * path is missing ("plugin has invalid sandbox or container"); boot-arg
- * mp_sbx_container=0 makes it fail with ENOENT again. The first use of each
+ * mi_sbx_container=0 makes it fail with ENOENT again. The first use of each
  * operation number is logged.
  */
-static uint64_t mapple_sandbox_seen;
+static uint64_t mios_sandbox_seen;
 
 /* op 4's argument (libsystem_sandbox): pid (0: the caller's), audit token pointer, path buffer, its size */
-struct mapple_sandbox_path_args {
+struct mios_sandbox_path_args {
 	uint64_t pid, token, buf, size, unused;
 };
 
 static int
-mapple_sandbox_container_path(struct proc *p, user_addr_t arg)
+mios_sandbox_container_path(struct proc *p, user_addr_t arg)
 {
-	struct mapple_sandbox_path_args a;
+	struct mios_sandbox_path_args a;
 	uint32_t token[8];
 	int err = copyin(arg, &a, sizeof(a));
 	if (err) {
@@ -370,19 +370,19 @@ mapple_sandbox_container_path(struct proc *p, user_addr_t arg)
 
 /* op 5's argument (libsystem_sandbox _sandbox_extension_issue): class, a word, path or name, flags, the 0x800-byte token
  * buffer, pid, a word; op 6's: token, its length + 1, where the handle goes */
-struct mapple_sandbox_issue_args {
+struct mios_sandbox_issue_args {
 	uint64_t class_name, word, path, flags, token, pid, word2;
 };
-struct mapple_sandbox_consume_args {
+struct mios_sandbox_consume_args {
 	uint64_t token, length, handle;
 };
-#define MAPPLE_SANDBOX_TOKEN 0x800
+#define MIOS_SANDBOX_TOKEN 0x800
 
 static int
-mapple_sandbox_issue(user_addr_t arg)
+mios_sandbox_issue(user_addr_t arg)
 {
-	struct mapple_sandbox_issue_args a;
-	char cls[128] = "", path[MAXPATHLEN] = "", token[MAPPLE_SANDBOX_TOKEN];
+	struct mios_sandbox_issue_args a;
+	char cls[128] = "", path[MAXPATHLEN] = "", token[MIOS_SANDBOX_TOKEN];
 	size_t len;
 	int err = copyin(arg, &a, sizeof(a));
 	if (err) {
@@ -394,7 +394,7 @@ mapple_sandbox_issue(user_addr_t arg)
 	if (a.path) {
 		(void)copyinstr((user_addr_t)a.path, path, sizeof(path), &len);
 	}
-	len = (size_t)snprintf(token, sizeof(token), "mapple;%s;%s", cls, path);
+	len = (size_t)snprintf(token, sizeof(token), "mios;%s;%s", cls, path);
 	if (a.token == 0) {
 		return EINVAL;
 	}
@@ -402,10 +402,10 @@ mapple_sandbox_issue(user_addr_t arg)
 }
 
 static int
-mapple_sandbox_consume(user_addr_t arg)
+mios_sandbox_consume(user_addr_t arg)
 {
 	static int64_t next_handle;
-	struct mapple_sandbox_consume_args a;
+	struct mios_sandbox_consume_args a;
 	int err = copyin(arg, &a, sizeof(a));
 	if (err) {
 		return err;
@@ -415,30 +415,30 @@ mapple_sandbox_consume(user_addr_t arg)
 }
 
 static int
-mapple_sandbox_syscall(struct proc *p, int call, user_addr_t arg)
+mios_sandbox_syscall(struct proc *p, int call, user_addr_t arg)
 {
 	static int container = -1, ext = -1;
 	if (container < 0) {
 		container = 1;
-		PE_parse_boot_argn("mp_sbx_container", &container, sizeof(container));
+		PE_parse_boot_argn("mi_sbx_container", &container, sizeof(container));
 	}
 	if (ext < 0) {
 		ext = 1;
-		PE_parse_boot_argn("mp_sbx_ext", &ext, sizeof(ext));
+		PE_parse_boot_argn("mi_sbx_ext", &ext, sizeof(ext));
 	}
-	if (call >= 0 && call < 64 && !(mapple_sandbox_seen & (1ULL << call))) {
-		mapple_sandbox_seen |= 1ULL << call;
+	if (call >= 0 && call < 64 && !(mios_sandbox_seen & (1ULL << call))) {
+		mios_sandbox_seen |= 1ULL << call;
 		char name[32];
 		proc_name(proc_pid(p), name, sizeof(name));
 		printf("Sandbox: %s op %d\n", name, call);
 	}
 	switch (call) {
 	case 4:         /* container path (audit token / pid) */
-		return container ? mapple_sandbox_container_path(p, arg) : ENOENT;
+		return container ? mios_sandbox_container_path(p, arg) : ENOENT;
 	case 5:         /* extension issue */
-		return ext ? mapple_sandbox_issue(arg) : ENOENT;
+		return ext ? mios_sandbox_issue(arg) : ENOENT;
 	case 6:         /* extension consume */
-		return ext ? mapple_sandbox_consume(arg) : ENOENT;
+		return ext ? mios_sandbox_consume(arg) : ENOENT;
 	case 2: {       /* sandbox_check: {u64 *result, pid, operation, ...}; result != 0 means denied/sandboxed */
 		/* BlastDoor services abort ("BlastDoor cannot run unsandboxed.") unless
 		 * sandbox_check(pid, NULL, 0) says they are sandboxed: answer yes for them
@@ -473,21 +473,21 @@ mapple_sandbox_syscall(struct proc *p, int call, user_addr_t arg)
  * __mac_syscall("AMFI", 90, {u64 input flags, user pointer to u64 output}): dyld's amfi_check_dyld_policy_self.
  * Without an answer dyld treats every process as restricted: no DYLD_ variables, no interposing (test tools'
  * tracing libraries). DEVELOPMENT/DEBUG kernels allow all of them but a custom shared cache. Release kernels allow only
- * what the tweak loader needs (DYLD_INSERT_LIBRARIES, interposing, a missing library skipped), and only with mp_inject=1,
- * the Mapple app's jailbreak switch (kern_exec.c puts the loader in). Set-ID programs, programs with a __RESTRICT
+ * what the tweak loader needs (DYLD_INSERT_LIBRARIES, interposing, a missing library skipped), and only with mi_inject=1,
+ * the MiOS app's jailbreak switch (kern_exec.c puts the loader in). Set-ID programs, programs with a __RESTRICT
  * segment and encrypted ones get nothing on either. Every other AMFI call answers as when no AMFI policy existed.
  */
-TUNABLE(uint32_t, mapple_inject, "mp_inject", 0);
+TUNABLE(uint32_t, mios_inject, "mi_inject", 0);
 
 /*
- * mp_inject_debugged=1 (with mp_inject=1): a process the tweak loader went into (inside an .app, as kern_exec.c puts
+ * mi_inject_debugged=1 (with mi_inject=1): a process the tweak loader went into (inside an .app, as kern_exec.c puts
  * it there, and given the answer above) is marked debugged as dyld asks, before any tweak runs, so a tweak may patch
  * its code pages. Never a set-ID, __RESTRICT or encrypted one: those get no answer.
  */
-static TUNABLE(uint32_t, mapple_inject_debugged, "mp_inject_debugged", 0);
+static TUNABLE(uint32_t, mios_inject_debugged, "mi_inject_debugged", 0);
 
 static bool
-mapple_in_app(proc_t p)
+mios_in_app(proc_t p)
 {
 	char path[MAXPATHLEN];
 	int len = sizeof(path);
@@ -501,16 +501,16 @@ mapple_in_app(proc_t p)
 }
 
 /*
- * The Files volume library, on unless mp_fpd=0: fileproviderd alone gets the release answer below, so dyld takes the
+ * The Files volume library, on unless mi_fpd=0: fileproviderd alone gets the release answer below, so dyld takes the
  * library kern_exec.c puts into it (it shows FileProvider the /private/var volume as APFS). It is the one library the
  * release puts into a process. Nothing else changes.
  */
-TUNABLE(uint32_t, mapple_fpd, "mp_fpd", 1);
-const char mapple_fpd_path[] = "/System/Library/Frameworks/FileProvider.framework/Support/fileproviderd";
+TUNABLE(uint32_t, mios_fpd, "mi_fpd", 1);
+const char mios_fpd_path[] = "/System/Library/Frameworks/FileProvider.framework/Support/fileproviderd";
 
 #if !(DEVELOPMENT || DEBUG)
 static bool
-mapple_is_fpd(proc_t p)
+mios_is_fpd(proc_t p)
 {
 	char path[MAXPATHLEN];
 	int len = sizeof(path);
@@ -520,7 +520,7 @@ mapple_is_fpd(proc_t p)
 	if (vp == NULLVP) {
 		return false;
 	}
-	is = vn_getpath(vp, path, &len) == 0 && strncmp(path, mapple_fpd_path, sizeof(path)) == 0;
+	is = vn_getpath(vp, path, &len) == 0 && strncmp(path, mios_fpd_path, sizeof(path)) == 0;
 	vnode_put(vp);
 	return is;
 }
@@ -548,7 +548,7 @@ amfi_stub_syscall(struct proc *p, int call, user_addr_t arg)
 	    AMFI_DYLD_OUTPUT_ALLOW_FAILED_LIBRARY_INSERTION | AMFI_DYLD_OUTPUT_ALLOW_LIBRARY_INTERPOSING |
 	    AMFI_DYLD_OUTPUT_ALLOW_EMBEDDED_VARS;
 #else
-	if (!mapple_inject && !(mapple_fpd && mapple_is_fpd(p))) {
+	if (!mios_inject && !(mios_fpd && mios_is_fpd(p))) {
 		return ENOPOLICY;
 	}
 	uint64_t allow = AMFI_DYLD_OUTPUT_ALLOW_PATH_VARS | AMFI_DYLD_OUTPUT_ALLOW_LIBRARY_INTERPOSING |
@@ -560,10 +560,10 @@ amfi_stub_syscall(struct proc *p, int call, user_addr_t arg)
 		uint64_t out = proc_issetugid(p) ||
 		    (args[0] & (AMFI_DYLD_INPUT_PROC_HAS_RESTRICT_SEG | AMFI_DYLD_INPUT_PROC_IS_ENCRYPTED)) ? 0 : allow;
 		error = copyout(&out, (user_addr_t)args[1], sizeof(out));
-		if (error == 0 && out && mapple_inject && mapple_inject_debugged && mapple_in_app(p)) {
+		if (error == 0 && out && mios_inject && mios_inject_debugged && mios_in_app(p)) {
 			char name[32];
 			proc_name(proc_pid(p), name, sizeof(name));
-			printf("AMFI: %s marked debugged (mp_inject_debugged): %s\n", name,
+			printf("AMFI: %s marked debugged (mi_inject_debugged): %s\n", name,
 			    cs_allow_invalid(p) ? "ok" : "refused");
 		}
 	}
@@ -581,61 +581,61 @@ static const struct mac_policy_ops amfi_stub_mac_ops = {
  * apps die in CoreAnimation setup: work_interval_create(CA_CLIENT) needs
  * PRIV_WORK_INTERVAL ("Failed to create work interval", SpringBoard).
  * Grant that one, and a Skywalk user pipe to bluetoothd when it is entitled to
- * register one (its A2DP audio pipe; mp_sbx_upipe=0: refused). Log the first
+ * register one (its A2DP audio pipe; mi_sbx_upipe=0: refused). Log the first
  * denial of each other privilege per process.
  */
-static TUNABLE(uint32_t, mapple_sbx_upipe, "mp_sbx_upipe", 1);
+static TUNABLE(uint32_t, mios_sbx_upipe, "mi_sbx_upipe", 1);
 
-#define MAPPLE_PRIV_LOG_MAX      64
+#define MIOS_PRIV_LOG_MAX      64
 static struct {
 	int  priv;
 	char name[20];
-} mapple_priv_logged[MAPPLE_PRIV_LOG_MAX];
-static int mapple_priv_logged_count;
+} mios_priv_logged[MIOS_PRIV_LOG_MAX];
+static int mios_priv_logged_count;
 
 static int
-mapple_sandbox_priv_grant(kauth_cred_t cred __unused, int priv)
+mios_sandbox_priv_grant(kauth_cred_t cred __unused, int priv)
 {
 	if (priv == PRIV_WORK_INTERVAL) {
 		return 0;
 	}
 	char name[20];
 	proc_selfname(name, sizeof(name));
-	if (priv == PRIV_SKYWALK_REGISTER_USER_PIPE && mapple_sbx_upipe && strcmp(name, "bluetoothd") == 0 &&
-	    mapple_entitlements_bool(mapple_proc_entitlements(current_proc()), "com.apple.private.skywalk.register-user-pipe")) {
+	if (priv == PRIV_SKYWALK_REGISTER_USER_PIPE && mios_sbx_upipe && strcmp(name, "bluetoothd") == 0 &&
+	    mios_entitlements_bool(mios_proc_entitlements(current_proc()), "com.apple.private.skywalk.register-user-pipe")) {
 		static int granted;
 		if (!granted++) {
 			printf("Sandbox: %s privilege %d granted\n", name, priv);
 		}
 		return 0;
 	}
-	for (int i = 0; i < mapple_priv_logged_count; i++) {
-		if (mapple_priv_logged[i].priv == priv &&
-		    strncmp(mapple_priv_logged[i].name, name, sizeof(name)) == 0) {
+	for (int i = 0; i < mios_priv_logged_count; i++) {
+		if (mios_priv_logged[i].priv == priv &&
+		    strncmp(mios_priv_logged[i].name, name, sizeof(name)) == 0) {
 			return EPERM;
 		}
 	}
-	if (mapple_priv_logged_count < MAPPLE_PRIV_LOG_MAX) {
-		mapple_priv_logged[mapple_priv_logged_count].priv = priv;
-		strlcpy(mapple_priv_logged[mapple_priv_logged_count].name, name, sizeof(name));
-		mapple_priv_logged_count++;
+	if (mios_priv_logged_count < MIOS_PRIV_LOG_MAX) {
+		mios_priv_logged[mios_priv_logged_count].priv = priv;
+		strlcpy(mios_priv_logged[mios_priv_logged_count].name, name, sizeof(name));
+		mios_priv_logged_count++;
 		printf("Sandbox: %s privilege %d denied\n", name, priv);
 	}
 	return EPERM;
 }
 
-static const struct mac_policy_ops mapple_sandbox_mac_ops = {
-	.mpo_policy_syscall = mapple_sandbox_syscall,
-	.mpo_priv_grant = mapple_sandbox_priv_grant,
+static const struct mac_policy_ops mios_sandbox_mac_ops = {
+	.mpo_policy_syscall = mios_sandbox_syscall,
+	.mpo_priv_grant = mios_sandbox_priv_grant,
 };
 
-static struct mac_policy_conf mapple_sandbox_mac_conf = {
+static struct mac_policy_conf mios_sandbox_mac_conf = {
 	.mpc_name = "Sandbox",
 	.mpc_fullname = "MT6781 permissive sandbox stand-in",
-	.mpc_ops = &mapple_sandbox_mac_ops,
+	.mpc_ops = &mios_sandbox_mac_ops,
 };
 
-static mac_policy_handle_t mapple_sandbox_mac_handle;
+static mac_policy_handle_t mios_sandbox_mac_handle;
 
 static struct mac_policy_conf amfi_stub_mac_conf = {
 	.mpc_name = "AMFI",                     /* the name dyld's __mac_syscall asks for */
@@ -654,7 +654,7 @@ amfi_stub_policy_register(void)
 	int error = mac_policy_register(&amfi_stub_mac_conf, &amfi_stub_mac_handle, NULL);
 	printf("AMFI: platform binary policy %s (%d)\n",
 	    error ? "NOT registered" : "registered", error);
-	error = mac_policy_register(&mapple_sandbox_mac_conf, &mapple_sandbox_mac_handle, NULL);
+	error = mac_policy_register(&mios_sandbox_mac_conf, &mios_sandbox_mac_handle, NULL);
 	printf("Sandbox: permissive policy %s (%d)\n",
 	    error ? "NOT registered" : "registered", error);
 }

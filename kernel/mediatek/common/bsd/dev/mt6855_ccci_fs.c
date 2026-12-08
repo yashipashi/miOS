@@ -40,11 +40,11 @@
 #include <sys/fcntl.h>
 #include <sys/uio.h>
 
-extern int mapple_kern_rename(const char *from, const char *to);        /* bsd/vfs/vfs_syscalls.c */
-extern int mapple_kern_mkdir(const char *path, int mode);
+extern int mios_kern_rename(const char *from, const char *to);        /* bsd/vfs/vfs_syscalls.c */
+extern int mios_kern_mkdir(const char *path, int mode);
 extern int mtk_ufs_read_part(const char *name, uint64_t off, void *buf, uint32_t len, uint64_t *sizep);
 
-static LCK_GRP_DECLARE(fs_grp, "mp_mdfs");
+static LCK_GRP_DECLARE(fs_grp, "mi_mdfs");
 static LCK_MTX_DECLARE(fs_lock, &fs_grp);
 #define FS_LOCK()       lck_mtx_lock(&fs_lock)
 #define FS_UNLOCK()     lck_mtx_unlock(&fs_lock)
@@ -139,7 +139,7 @@ file_save(const char *path, const uint8_t *buf, uint32_t len)
 		for (char *p = dir + 1; *p; p++) {
 			if (*p == '/') {
 				*p = 0;
-				(void)mapple_kern_mkdir(dir, 0755);
+				(void)mios_kern_mkdir(dir, 0755);
 				*p = '/';
 			}
 		}
@@ -159,7 +159,7 @@ file_save(const char *path, const uint8_t *buf, uint32_t len)
 	}
 	vnode_close(vp, FWRITE, ctx);
 	if (!e) {
-		e = mapple_kern_rename(tmp, path);
+		e = mios_kern_rename(tmp, path);
 	}
 	return e;
 }
@@ -202,7 +202,7 @@ void ccci_fs_tick(void);
 #define OVL_FILE_MAX            (16u << 20)
 #define OVL_TOTAL_MAX           (96u << 20)
 
-static uint32_t fs_verbose = 1;         /* boot-arg mp_mdfs: 0 errors only, 1 + path ops, 2 + data ops */
+static uint32_t fs_verbose = 1;         /* boot-arg mi_mdfs: 0 errors only, 1 + path ops, 2 + data ops */
 static uint32_t n_req, n_err, n_ops[0x30];
 
 #define LOG(...)        printf("MD: FS " __VA_ARGS__)
@@ -2750,9 +2750,9 @@ void
 ccci_fs_reset(void)
 {
 	FS_LOCK();
-	(void)PE_parse_boot_argn("mp_mdfs", &fs_verbose, sizeof(fs_verbose));
+	(void)PE_parse_boot_argn("mi_mdfs", &fs_verbose, sizeof(fs_verbose));
 	uint32_t p = 1;
-	(void)PE_parse_boot_argn("mp_mdfsp", &p, sizeof(p));
+	(void)PE_parse_boot_argn("mi_mdfsp", &p, sizeof(p));
 	persist_on = p != 0;
 	if (!loaded) {
 		loaded = true;
@@ -2760,7 +2760,7 @@ ccci_fs_reset(void)
 		if (persist_on) {
 			ovl_load();
 		} else {
-			LOG("mp_mdfsp=0: the overlay is neither loaded nor saved\n");
+			LOG("mi_mdfsp=0: the overlay is neither loaded nor saved\n");
 		}
 	}
 	for (int i = 1; ht && i <= MAX_HANDLE; i++) {

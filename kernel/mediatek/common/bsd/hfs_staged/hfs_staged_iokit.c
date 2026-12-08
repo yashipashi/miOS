@@ -55,7 +55,7 @@ hfs_staged_register(void)
 	PE_parse_boot_argn("hfs_corruption_panics", &hfs_corruption_panics, sizeof(hfs_corruption_panics));
 #endif
 
-	PE_parse_boot_argn("mp_fsfp", &hfs_mp_fsfp, sizeof(hfs_mp_fsfp));
+	PE_parse_boot_argn("mi_fsfp", &hfs_mp_fsfp, sizeof(hfs_mp_fsfp));
 
 	/* The HFSEncodings kext's start(): its converters must exist before any mount. */
 	hfs_converterinit();

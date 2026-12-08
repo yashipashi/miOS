@@ -1,5 +1,5 @@
 /*
- * iokit/Kernel/arm/hid/MappleSPU.h on this machine: floats built from fixed point, the CMA, wake and LastOrientation
+ * iokit/Kernel/arm/hid/MiOSSPU.h on this machine: floats built from fixed point, the CMA, wake and LastOrientation
  * messages at locationd's offsets, the integer square root and atan2, and the attitude filter (still, tilted,
  * turning, heading). Run by tools/scp-hub-test.sh.
  */
@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "../iokit/Kernel/arm/hid/MappleSPU.h"
+#include "../iokit/Kernel/arm/hid/MiOSSPU.h"
 
 static int failures;
 

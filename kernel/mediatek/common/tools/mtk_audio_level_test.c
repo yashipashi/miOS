@@ -5,8 +5,8 @@
 #include <stdio.h>
 #include "../bsd/dev/mtk_audio_level.h"
 
-#define AUDIO_BELOW_MAX (48 * 8)        /* sys/mapple_audio.h MAPPLE_AUDIO_BELOW_MAX */
-#define BELOW_MAX       (90 * 8)        /* mtk_audio.c: mp_audio_below's ceiling */
+#define AUDIO_BELOW_MAX (48 * 8)        /* sys/mios_audio.h MIOS_AUDIO_BELOW_MAX */
+#define BELOW_MAX       (90 * 8)        /* mtk_audio.c: mi_audio_below's ceiling */
 
 int
 main(void)

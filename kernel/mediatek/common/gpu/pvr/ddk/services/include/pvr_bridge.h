@@ -65,7 +65,7 @@ extern "C" {
 #if !defined(EXCLUDE_CMM_BRIDGE)
 #include "common_cmm_bridge.h"
 #endif
-#if defined(__linux__) || defined(PVR_XNU) /* mapple */
+#if defined(__linux__) || defined(PVR_XNU) /* mios */
 #include "common_dmabuf_bridge.h"
 #endif
 #if defined(PDUMP)
@@ -212,7 +212,7 @@ extern "C" {
 
 /*  11: DMABUF functions */
 #define PVRSRV_BRIDGE_DMABUF				11UL
-#if defined(__linux__) || defined(PVR_XNU) /* mapple */
+#if defined(__linux__) || defined(PVR_XNU) /* mios */
 #define PVRSRV_BRIDGE_DMABUF_DISPATCH_FIRST (PVRSRV_BRIDGE_PDUMP_DISPATCH_LAST + 1)
 #define PVRSRV_BRIDGE_DMABUF_DISPATCH_LAST  (PVRSRV_BRIDGE_DMABUF_DISPATCH_FIRST + PVRSRV_BRIDGE_DMABUF_CMD_LAST)
 #else
@@ -377,7 +377,7 @@ static const IMG_UINT32 gui32PVRBridges =
 	| (1U << (PVRSRV_BRIDGE_PDUMPMM - PVRSRV_BRIDGE_FIRST))
 	| (1U << (PVRSRV_BRIDGE_PDUMP - PVRSRV_BRIDGE_FIRST))
 #endif
-#if defined(__linux__) || defined(PVR_XNU) /* mapple */
+#if defined(__linux__) || defined(PVR_XNU) /* mios */
 	| (1U << (PVRSRV_BRIDGE_DMABUF - PVRSRV_BRIDGE_FIRST))
 #endif
 #if defined(SUPPORT_DISPLAY_CLASS)

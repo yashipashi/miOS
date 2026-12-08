@@ -2083,10 +2083,10 @@ SYSCTL_INT(_vm, OID_AUTO, shared_region_persistence, CTLFLAG_RW | CTLFLAG_LOCKED
  * EFAULT	bad address for "start_address"
  */
 /*
- * Open Mapple devonn: private one-word code patches in the stock telephony
+ * miOS devonn: private one-word code patches in the stock telephony
  * processes, applied when dyld asks for the shared region (as a debugger
  * would set a breakpoint: verify, copy-on-write copy of the page, write,
- * back to r-x). Nothing on disk changes. Boot-arg mp_abmfake=0 turns them off.
+ * back to r-x). Nothing on disk changes. Boot-arg mi_abmfake=0 turns them off.
  *
  * capabilities::bb::abm::shouldBoot() (libBasebandCapabilities, iOS 16.7.x
  * 20H392 iPhone10,3) returns 1, so ABM runs BBUpdater against a Qualcomm
@@ -2098,50 +2098,50 @@ SYSCTL_INT(_vm, OID_AUTO, shared_region_persistence, CTLFLAG_RW | CTLFLAG_LOCKED
 extern int cs_allow_invalid(struct proc *);
 extern kern_return_t vm_map_machine_attribute(vm_map_t, vm_map_offset_t, vm_map_offset_t,
     vm_machine_attribute_t, vm_machine_attribute_val_t *);
-struct mapple_code_patch {
+struct mios_code_patch {
 	const char *proc;
-	const char *bootarg;    /* NULL: on with mp_abmfake; else its own boot-arg, default off */
+	const char *bootarg;    /* NULL: on with mi_abmfake; else its own boot-arg, default off */
 	bool main;              /* va is in the main executable (unslid base 0x100000000), else the shared cache */
 	uint64_t va;            /* unslid address of words[0] */
 	unsigned word, count;   /* patched words */
 	uint32_t replacement[2];
 	uint32_t words[10];
 };
-static const struct mapple_code_patch mapple_code_patches[] = {
+static const struct mios_code_patch mios_code_patches[] = {
 	{ "CommCenter", NULL, false, 0x1ae1df4a8ULL, 6, 1, { 0x52800000u },
 	  { 0xa9bf7bfd, 0x910003fd, 0xf019f5c8, 0xf9421908, 0xb100051f,
 	    0x54000081, 0x52800020, 0xa8c17bfd, 0xd65f03c0, 0xf019f5c0 } },
 	/* CommCenter 20H392: the baseband activation status SMS sending requires (an Apple
-	 * baseband keeps an Apple-signed activation ticket) -> return 1. mp_ccact=1. */
-	{ "CommCenter", "mp_ccact", true, 0x1007ebca8ULL, 0, 2, { 0x52800020u, 0xd65f03c0u },
+	 * baseband keeps an Apple-signed activation ticket) -> return 1. mi_ccact=1. */
+	{ "CommCenter", "mi_ccact", true, 0x1007ebca8ULL, 0, 2, { 0x52800020u, 0xd65f03c0u },
 	  { 0xd10143ff, 0xa90257f6, 0xa9034ff4, 0xa9047bfd, 0x910103fd,
 	    0xaa0103f4, 0xaa0003f3, 0xb90017e1, 0xa9007fff, 0xf9404800 } },
 	/* CommCenter 20H392: the data-capability stub of the data personality (redfin 1156, "vf438")
 	 * answers "not data-capable" -> kDataNotSupported{ActivationStatus failed in DataSettings}. */
-	{ "CommCenter", "mp_ccact", true, 0x1003cb47cULL, 4, 1, { 0x52800020u },
+	{ "CommCenter", "mi_ccact", true, 0x1003cb47cULL, 4, 1, { 0x52800020u },
 	  { 0xd65f03c0, 0xd65f03c0, 0xd65f03c0, 0xd65f03c0, 0x52800000,
 	    0xd65f03c0, 0xf9405400, 0xd65f03c0, 0x7100043f, 0x52801a08 } },
 };
-extern mach_vm_address_t mapple_task_main_header(task_t task);
-static int mapple_code_patch_on = -1;
+extern mach_vm_address_t mios_task_main_header(task_t task);
+static int mios_code_patch_on = -1;
 
 static void
-mapple_code_patch_apply(struct proc *p, uint64_t cache_start)
+mios_code_patch_apply(struct proc *p, uint64_t cache_start)
 {
-	if (mapple_code_patch_on < 0) {
+	if (mios_code_patch_on < 0) {
 		int on = 1;
-		PE_parse_boot_argn("mp_abmfake", &on, sizeof(on));
-		mapple_code_patch_on = on != 0;
+		PE_parse_boot_argn("mi_abmfake", &on, sizeof(on));
+		mios_code_patch_on = on != 0;
 	}
-	if (!mapple_code_patch_on || !cache_start) {
+	if (!mios_code_patch_on || !cache_start) {
 		return;
 	}
 	uint8_t hdr[0x18];
 	uint64_t map0 = 0;
 	uint32_t moff;
 	bool header = false;
-	for (unsigned i = 0; i < sizeof(mapple_code_patches) / sizeof(mapple_code_patches[0]); i++) {
-		const struct mapple_code_patch *c = &mapple_code_patches[i];
+	for (unsigned i = 0; i < sizeof(mios_code_patches) / sizeof(mios_code_patches[0]); i++) {
+		const struct mios_code_patch *c = &mios_code_patches[i];
 		if (strcmp(p->p_comm, c->proc) != 0) {
 			continue;
 		}
@@ -2166,7 +2166,7 @@ mapple_code_patch_apply(struct proc *p, uint64_t cache_start)
 		}
 		uint64_t fn;
 		if (c->main) {
-			mach_vm_address_t mh = mapple_task_main_header(current_task());
+			mach_vm_address_t mh = mios_task_main_header(current_task());
 			if (!mh) {
 				continue;
 			}
@@ -2296,7 +2296,7 @@ shared_region_check_np(
 					    (user_addr_t) uap->start_address,
 					    sizeof(start_address));
 					if (error == 0) {
-						mapple_code_patch_apply(p, start_address);
+						mios_code_patch_apply(p, start_address);
 					}
 					if (error != 0) {
 						SHARED_REGION_TRACE_ERROR(

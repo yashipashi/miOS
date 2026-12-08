@@ -1,5 +1,5 @@
 /*
- * The devonn's vibration motor behind /dev/mapple-haptic (bsd/dev/mapple_audio.c): an Awinic AW8622x LRA driver on
+ * The devonn's vibration motor behind /dev/mios-haptic (bsd/dev/mios_audio.c): an Awinic AW8622x LRA driver on
  * I2C3 at 0x58 (DT address 0x5A, aw862xx_i2c_addr 0x58), reset GPIO12, interrupt GPIO21 (unused here).
  *
  * Facts from Motorola's driver (motorola-kernel-modules drivers/misc/awinic/aw862x: haptic_nv.c, aw8622x.c/.h,
@@ -7,11 +7,11 @@
  * (the chip's own F0-tracking drive), which needs no RAM waveform: Motorola's DT drive levels (DRV1 0x7F, DRV2 0x38),
  * brake, BEMF and sine settings. No F0 calibration is done (the LRA trim keeps its reset value).
  *
- * iOS's haptics (the plug-in's "Actuator" device, mapple/userland/audio) arrive as waveform loudness: the motor runs
+ * iOS's haptics (the plug-in's "Actuator" device, mios/userland/audio) arrive as waveform loudness: the motor runs
  * while it is loud enough (at least 30 ms), at most 2 s at a time, then rests 0.5 s.
  *
- * Boot-arg mp_haptic (default 2): 0 off; 1 one 150 ms buzz 25 s after start, then off; 2 iOS's haptics drive it
- * (after the same buzz if mp_haptic_test=1). (mp_vib_steps is the realme 8i's PMIC motor, bsd/dev/mtk_audio.c.)
+ * Boot-arg mi_haptic (default 2): 0 off; 1 one 150 ms buzz 25 s after start, then off; 2 iOS's haptics drive it
+ * (after the same buzz if mi_haptic_test=1). (mi_vib_steps is the realme 8i's PMIC motor, bsd/dev/mtk_audio.c.)
  */
 #if defined(ARM64_BOARD_CONFIG_MT6781)
 #include <stdbool.h>
@@ -22,11 +22,11 @@
 #include <mach/mach_time.h>
 #include <pexpert/pexpert.h>
 #include <sys/systm.h>
-#include <sys/mapple_audio.h>
+#include <sys/mios_audio.h>
 
 extern kern_return_t thread_terminate(thread_t thread);
-extern int mapple_gpio_set(uint32_t pin, int high);                                    /* MTKIO.cpp */
-extern int mapple_i2c_xfer_bus(uint32_t bus, uint8_t addr, const uint8_t *wbuf, uint32_t wlen, uint8_t *rbuf, uint32_t rlen);
+extern int mios_gpio_set(uint32_t pin, int high);                                    /* MTKIO.cpp */
+extern int mios_i2c_xfer_bus(uint32_t bus, uint8_t addr, const uint8_t *wbuf, uint32_t wlen, uint8_t *rbuf, uint32_t rlen);
 extern uint32_t mt6855_haptic_pins(void);                                             /* MTKDevonnReceiver.inc */
 void devonn_haptic_start(void);
 
@@ -67,13 +67,13 @@ wr(uint8_t reg, uint8_t v)
 {
 	uint8_t b[2] = { reg, v };
 
-	return mapple_i2c_xfer_bus(BUS, ADDR, b, 2, NULL, 0) == 0;
+	return mios_i2c_xfer_bus(BUS, ADDR, b, 2, NULL, 0) == 0;
 }
 
 static bool
 rd(uint8_t reg, uint8_t *v)
 {
-	return mapple_i2c_xfer_bus(BUS, ADDR, &reg, 1, v, 1) == 0;
+	return mios_i2c_xfer_bus(BUS, ADDR, &reg, 1, v, 1) == 0;
 }
 
 static bool
@@ -108,18 +108,18 @@ chip_init(void)
 	uint8_t id = 0xff, ef = 0xff, reg = REG_ID;
 
 	/* I2C3's driver may start after this one: -1 is "no such bus yet", anything else is an answer or a NACK */
-	for (int i = 0; i < 100 && mapple_i2c_xfer_bus(BUS, ADDR, &reg, 1, &id, 1) == -1; i++) {
+	for (int i = 0; i < 100 && mios_i2c_xfer_bus(BUS, ADDR, &reg, 1, &id, 1) == -1; i++) {
 		ms(100);
 	}
 	uint32_t modes = mt6855_haptic_pins();
 	printf("haptic: pin modes found: GPIO12 %u, SCL3 %u, SDA3 %u (want 0, 1, 1)\n", modes & 15, (modes >> 8) & 15,
 	    (modes >> 16) & 15);
-	if (mapple_gpio_set(RESET_PIN, 0) != 0) {
+	if (mios_gpio_set(RESET_PIN, 0) != 0) {
 		printf("haptic: reset GPIO%u refused\n", RESET_PIN);
 		return false;
 	}
 	ms(2);
-	(void)mapple_gpio_set(RESET_PIN, 1);
+	(void)mios_gpio_set(RESET_PIN, 1);
 	ms(4);
 	if (!rd(REG_ID, &id)) {
 		ADDR = 0x5a;
@@ -127,7 +127,7 @@ chip_init(void)
 	}
 	if (id != 0x00 || !rd(REG_EFRD9, &ef)) {
 		printf("haptic: no AW8622x on I2C%u 0x%02x (id %s 0x%02x)\n", BUS, ADDR, id == 0xff ? "unread" : "read", id);
-		(void)mapple_gpio_set(RESET_PIN, 0);
+		(void)mios_gpio_set(RESET_PIN, 0);
 		return false;
 	}
 	(void)wr(REG_ID, 0xaa);                 /* soft reset */
@@ -198,13 +198,13 @@ haptic_thread(__unused void *arg, __unused wait_result_t w)
 		printf("haptic: test buzz 150 ms: %s, state 0x%02x during it\n", ok ? "started" : "FAILED", st);
 		(void)standby();
 		if (steps == 1) {
-			(void)mapple_gpio_set(RESET_PIN, 0);
+			(void)mios_gpio_set(RESET_PIN, 0);
 			thread_terminate(current_thread());
 		}
 	}
 	nanoseconds_to_absolutetime(NSEC_PER_SEC, &second);
 	half = second / 2;
-	mapple_audio_set_haptic(haptic_sink);
+	mios_audio_set_haptic(haptic_sink);
 	printf("haptic: iOS's haptics run the motor\n");
 	for (;; ms(5)) {
 		uint64_t now = mach_absolute_time();
@@ -240,9 +240,9 @@ devonn_haptic_start(void)
 		return;
 	}
 	started = true;
-	(void)PE_parse_boot_argn("mp_haptic", &steps, sizeof(steps));
-	(void)PE_parse_boot_argn("mp_haptic_test", &test, sizeof(test));
-	printf("haptic: mp_haptic=%u%s\n", steps, test ? ", test buzz" : "");
+	(void)PE_parse_boot_argn("mi_haptic", &steps, sizeof(steps));
+	(void)PE_parse_boot_argn("mi_haptic_test", &test, sizeof(test));
+	printf("haptic: mi_haptic=%u%s\n", steps, test ? ", test buzz" : "");
 	if (steps == 0) {
 		return;
 	}

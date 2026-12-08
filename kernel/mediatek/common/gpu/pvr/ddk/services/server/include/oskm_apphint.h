@@ -40,7 +40,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 */ /**************************************************************************/
 #include "img_defs.h"
-#if defined(__linux__) || defined(PVR_XNU) /* mapple: same AppHint interface as Linux */
+#if defined(__linux__) || defined(PVR_XNU) /* mios: same AppHint interface as Linux */
 #include "km_apphint.h"
 #else
 #include "services_client_porting.h"
@@ -49,7 +49,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #define OSKM_APPHINT_H
 
 
-#if (defined(__linux__) || defined(PVR_XNU) /* mapple */) && !defined(DOXYGEN)
+#if (defined(__linux__) || defined(PVR_XNU) /* mios */) && !defined(DOXYGEN)
 static INLINE IMG_UINT os_get_km_apphint_UINT32(void *state, APPHINT_ID id, const IMG_UINT32 *pAppHintDefault, IMG_UINT32 *pVal) {
 	return !pvr_apphint_get_uint32(id, pVal);
 }

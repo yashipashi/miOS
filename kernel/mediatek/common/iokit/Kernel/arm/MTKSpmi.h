@@ -10,7 +10,7 @@
  *   int mtk_spmi_write(uint32_t sid, uint32_t addr, uint8_t value);                    whole register
  *   int mtk_spmi_update(uint32_t sid, uint32_t addr, uint8_t mask, uint8_t value);     read-modify-write of `mask`
  *   int mtk_spmi_ready(void);                                                          1 once the bus works
- * Return 0 on success, -1 no SPMI driver (not matched, mp_spmi=0 or the bus failed its self test), -2 bus
+ * Return 0 on success, -1 no SPMI driver (not matched, mi_spmi=0 or the bus failed its self test), -2 bus
  * error/timeout, -3 write refused (not in the allowlist, MTKSpmi.cpp gSpmiWritable). Writes are read back.
  */
 #ifndef _IOKIT_ARM_MTKSPMI_H

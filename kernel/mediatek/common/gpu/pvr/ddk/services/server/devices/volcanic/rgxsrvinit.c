@@ -110,7 +110,7 @@ RGX_CNT_BLK_TYPE_MODEL_INDIRECT_LIST
 
 #include "os_srvinit_param.h"
 
-#if defined(__linux__) || defined(PVR_XNU) /* mapple */
+#if defined(__linux__) || defined(PVR_XNU) /* mios */
 #include "km_apphint.h"
 #else
 /*!
@@ -264,7 +264,7 @@ static INLINE void GetApphints(PVRSRV_RGXDEV_INFO *psDevInfo, RGX_SRVINIT_APPHIN
 	SrvInitParamGetUINT32(pvParamState,  KernelCCBSizeLog2, psHints->ui32KCCBSizeLog2);
 	SrvInitParamGetUINT32(pvParamState,  ISPSchedulingLatencyMode, psHints->ui32ISPSchedulingLatencyMode);
 	SrvInitParamGetUINT32(pvParamState,  CDMArbitrationOverride, psHints->ui32CDMArbitrationMode);
-#if defined(__linux__) || defined(PVR_XNU) /* mapple */
+#if defined(__linux__) || defined(PVR_XNU) /* mios */
 	/* name changes */
 	{
 		IMG_UINT64 ui64Tmp;
@@ -289,7 +289,7 @@ static INLINE void GetApphints(PVRSRV_RGXDEV_INFO *psDevInfo, RGX_SRVINIT_APPHIN
 	SrvInitParamGetUINT32(pvParamState, TruncateMode, psHints->ui32TruncateMode);
 
 	SrvInitParamGetBOOL(pvParamState, ZeroFreelist, psHints->bZeroFreelist);
-#if defined(__linux__) || defined(PVR_XNU) /* mapple */
+#if defined(__linux__) || defined(PVR_XNU) /* mios */
 	SrvInitParamGetUINT32(pvParamState, FWContextSwitchCrossDM, psHints->ui32FWContextSwitchCrossDM);
 #else
 	SrvInitParamUnreferenced(FWContextSwitchCrossDM);

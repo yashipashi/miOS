@@ -1,4 +1,4 @@
-/* mapple: kernel-only <string.h> for the DDK translation units: the libkern functions, standard prototypes. */
+/* mios: kernel-only <string.h> for the DDK translation units: the libkern functions, standard prototypes. */
 #ifndef PVR_XNU_STRING_H
 #define PVR_XNU_STRING_H
 #include <stddef.h>

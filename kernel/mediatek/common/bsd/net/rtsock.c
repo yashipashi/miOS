@@ -514,8 +514,8 @@ route_output(struct mbuf *m, struct socket *so)
 	/* which process changes IPv4 routes (network bring-up). */
 	if ((rtm->rtm_type == RTM_ADD || rtm->rtm_type == RTM_DELETE || rtm->rtm_type == RTM_CHANGE) &&
 	    info.rti_info[RTAX_DST] != NULL && info.rti_info[RTAX_DST]->sa_family == AF_INET) {
-		static int mapple_rt_logged;
-		if (mapple_rt_logged++ < 200) {
+		static int mios_rt_logged;
+		if (mios_rt_logged++ < 200) {
 			const uint8_t *d = (const uint8_t *)&SIN(info.rti_info[RTAX_DST])->sin_addr;
 			const uint8_t *g = (info.rti_info[RTAX_GATEWAY] != NULL &&
 			    info.rti_info[RTAX_GATEWAY]->sa_family == AF_INET) ?

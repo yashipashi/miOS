@@ -1260,11 +1260,11 @@ vfs_mountroot(void)
 #if defined(ARM64_BOARD_CONFIG_MT6781)
 		/*
 		 * MT6781 has no data volume: /private/var lives on the root, so
-		 * boot-arg mp_rootrw=1 mounts it read-write from the start.
+		 * boot-arg mi_rootrw=1 mounts it read-write from the start.
 		 */
 		{
-			uint32_t mp_rootrw = 0;
-			if (PE_parse_boot_argn_alias("mp_rootrw", "rootrw", &mp_rootrw, sizeof(mp_rootrw)) && mp_rootrw) {
+			uint32_t mi_rootrw = 0;
+			if (PE_parse_boot_argn_alias("mi_rootrw", "rootrw", &mi_rootrw, sizeof(mi_rootrw)) && mi_rootrw) {
 				mp->mnt_flag &= ~MNT_RDONLY;
 			}
 		}

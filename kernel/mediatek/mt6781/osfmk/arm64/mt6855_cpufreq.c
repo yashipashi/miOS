@@ -21,17 +21,17 @@
  * Governor (every 16 ms, 100 ms when both domains idle at the floor; mt6781_cpufreq.c's policy): busy = the busiest
  * CPU of the domain since the last sample (recount idle time). >= 80 % busy: the ceiling row; else the slowest row
  * that would be <= 50 % busy; slower rows only after 3 samples in a row.
- * UI boost: every presented frame (MappleFramebuffer SwapEnd) and touch report (MappleHID) calls
- * mt6781_cpufreq_ui_activity(), forwarded here; for mp_cpufreqhw_boost_ms (250) after the last one both domains run
- * at their ceiling and threads at or above user-initiated priority prefer an idle A78 (sched_mapple_fast_cpus = cpus
+ * UI boost: every presented frame (MiOSFramebuffer SwapEnd) and touch report (MiOSHID) calls
+ * mt6781_cpufreq_ui_activity(), forwarded here; for mi_cpufreqhw_boost_ms (250) after the last one both domains run
+ * at their ceiling and threads at or above user-initiated priority prefer an idle A78 (sched_mios_fast_cpus = cpus
  * 6-7), as UIKit's and CoreAnimation's are. Outside a boost the preference is off, so a slow A78 never holds a UI
  * thread.
  *
  * There is no thermal input yet (the LVTS sensors are not brought up on MT6855; the MCUPM keeps its own limits).
- * Boot-args: mp_cpufreqhw=0 (never write the domains), 1 (governor, default), 2 (both domains at the ceiling, no
- * governor); mp_cpufreqhw_ll=MHz / mp_cpufreqhw_big=MHz ceilings (default: the fastest row);
- * mp_cpufreqhw_boost_ms=N (0: no boost).
- * sysctl kern.mapple_cpufreqhw (declared in MTKSpmi.cpp): state, MHz now, busy, boosts.
+ * Boot-args: mi_cpufreqhw=0 (never write the domains), 1 (governor, default), 2 (both domains at the ceiling, no
+ * governor); mi_cpufreqhw_ll=MHz / mi_cpufreqhw_big=MHz ceilings (default: the fastest row);
+ * mi_cpufreqhw_boost_ms=N (0: no boost).
+ * sysctl kern.mios_cpufreqhw (declared in MTKSpmi.cpp): state, MHz now, busy, boosts.
  */
 #if defined(ARM64_BOARD_CONFIG_MT6781)
 #include <stdint.h>
@@ -45,7 +45,7 @@
 #include <machine/machine_routines.h>
 #include <pexpert/pexpert.h>
 
-extern uint64_t sched_mapple_fast_cpus;                                                /* kern/sched_prim.c */
+extern uint64_t sched_mios_fast_cpus;                                                /* kern/sched_prim.c */
 
 #define NROWS     32
 #define REG_EN    0x84
@@ -142,7 +142,7 @@ gov_tick(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 		bool boost = now < gBoostUntil;
 		gBoosts += boost && !gBoosting;
 		if (boost != gBoosting) {
-			sched_mapple_fast_cpus = boost ? ((1ull << kFirst[DOM_BIG]) | (1ull << kLast[DOM_BIG])) : 0;
+			sched_mios_fast_cpus = boost ? ((1ull << kFirst[DOM_BIG]) | (1ull << kLast[DOM_BIG])) : 0;
 		}
 		gBoosting = boost;
 		for (int d = 0; d < NDOM; d++) {
@@ -225,10 +225,10 @@ void
 mt6855_cpufreq_start(void)
 {
 	unsigned v = 1, ms = 250, cap;
-	PE_parse_boot_argn("mp_cpufreqhw", &v, sizeof(v));
+	PE_parse_boot_argn("mi_cpufreqhw", &v, sizeof(v));
 	gMode = (int)v;
 	if (gMode == 0) {
-		gWhy = "off (mp_cpufreqhw=0)";
+		gWhy = "off (mi_cpufreqhw=0)";
 		printf("CPUFREQ-HW: %s\n", gWhy);
 		return;
 	}
@@ -239,7 +239,7 @@ mt6855_cpufreq_start(void)
 	}
 	for (int d = 0; d < NDOM; d++) {
 		gCap[d] = 0;
-		if (PE_parse_boot_argn(d == DOM_LL ? "mp_cpufreqhw_ll" : "mp_cpufreqhw_big", &cap, sizeof(cap))) {
+		if (PE_parse_boot_argn(d == DOM_LL ? "mi_cpufreqhw_ll" : "mi_cpufreqhw_big", &cap, sizeof(cap))) {
 			while (gCap[d] < gRows[d] - 1 && gMhz[d][gCap[d]] > cap) {
 				gCap[d]++;          /* the fastest row at or below cap */
 			}
@@ -252,10 +252,10 @@ mt6855_cpufreq_start(void)
 		printf("CPUFREQ-HW: %s %d rows %u..%u MHz, ceiling %u, enable 0x%x\n", kName[d], gRows[d],
 		    gMhz[d][0], gMhz[d][gRows[d] - 1], gMhz[d][gCap[d]], rd(kBase[d] + REG_EN));
 	}
-	PE_parse_boot_argn("mp_cpufreqhw_boost_ms", &ms, sizeof(ms));
+	PE_parse_boot_argn("mi_cpufreqhw_boost_ms", &ms, sizeof(ms));
 	nanoseconds_to_absolutetime((uint64_t)ms * NSEC_PER_MSEC, &gBoostAbs);
 	if (gMode == 2) {
-		gWhy = "ceiling, no governor (mp_cpufreqhw=2)";
+		gWhy = "ceiling, no governor (mi_cpufreqhw=2)";
 		lck_mtx_unlock(&mt6855_cpufreq_lock);
 		printf("CPUFREQ-HW: %s\n", gWhy);
 		return;
@@ -275,7 +275,7 @@ mt6855_cpufreq_start(void)
 	}
 }
 
-/* sysctl kern.mapple_cpufreqhw (MTKSpmi.cpp) */
+/* sysctl kern.mios_cpufreqhw (MTKSpmi.cpp) */
 void mt6855_cpufreq_status(char *s, size_t len);
 void
 mt6855_cpufreq_status(char *s, size_t len)
@@ -285,7 +285,7 @@ mt6855_cpufreq_status(char *s, size_t len)
 	    "samples %llu, writes %llu, fast 0x%llx", gWhy,
 	    gRows[DOM_LL] && gIdx[DOM_LL] >= 0 ? gMhz[DOM_LL][gIdx[DOM_LL]] : 0, gBusy[DOM_LL] / 10,
 	    gRows[DOM_BIG] && gIdx[DOM_BIG] >= 0 ? gMhz[DOM_BIG][gIdx[DOM_BIG]] : 0, gBusy[DOM_BIG] / 10,
-	    gBoosting, gBoosts, gSignals, gSamples, gWrites, sched_mapple_fast_cpus);
+	    gBoosting, gBoosts, gSignals, gSamples, gWrites, sched_mios_fast_cpus);
 	lck_mtx_unlock(&mt6855_cpufreq_lock);
 }
 #endif /* ARM64_BOARD_CONFIG_MT6781 */

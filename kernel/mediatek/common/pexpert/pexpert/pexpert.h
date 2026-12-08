@@ -339,7 +339,7 @@ extern boolean_t PE_parse_boot_argn(
 	void            *arg_ptr,
 	int                     max_arg);
 
-/* Open Mapple: a boot-arg under its new name, else under the old one it had (a line says it was renamed) */
+/* miOS: a boot-arg under its new name, else under the old one it had (a line says it was renamed) */
 extern boolean_t PE_parse_boot_argn_alias(
 	const char      *arg_string,
 	const char      *old_string,
@@ -351,7 +351,7 @@ extern boolean_t PE_parse_boot_arg_str(
 	const char *arg_string,
 	char *      arg_ptr,
 	int         size);
-/* Open Mapple: the same for a string boot-arg */
+/* miOS: the same for a string boot-arg */
 extern boolean_t PE_parse_boot_arg_str_alias(
 	const char *arg_string,
 	const char *old_string,

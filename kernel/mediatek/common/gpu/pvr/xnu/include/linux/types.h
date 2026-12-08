@@ -1,4 +1,4 @@
-/* mapple: the Linux uapi fixed-width types used by the DDK's shared kernel/user headers. */
+/* mios: the Linux uapi fixed-width types used by the DDK's shared kernel/user headers. */
 #ifndef PVR_XNU_LINUX_TYPES_H
 #define PVR_XNU_LINUX_TYPES_H
 #include <stdint.h>

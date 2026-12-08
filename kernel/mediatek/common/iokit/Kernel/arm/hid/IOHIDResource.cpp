@@ -34,10 +34,10 @@ bool IOHIDResource::start(IOService *provider)
 {    
     uint32_t record = 1, enable;
 
-    // on by default; off on a safe boot (mp_bootrec=0) or with mp_hidres=0
-    (void)PE_parse_boot_argn("mp_bootrec", &record, sizeof(record));
+    // on by default; off on a safe boot (mi_bootrec=0) or with mi_hidres=0
+    (void)PE_parse_boot_argn("mi_bootrec", &record, sizeof(record));
     enable = record != 0;
-    (void)PE_parse_boot_argn("mp_hidres", &enable, sizeof(enable));
+    (void)PE_parse_boot_argn("mi_hidres", &enable, sizeof(enable));
     if ( !enable )
         return false;
 
@@ -49,7 +49,7 @@ bool IOHIDResource::start(IOService *provider)
         return false;
 
     registerService(kIOServiceAsynchronous);
-    IOLog("HID: IOHIDResource registered (mp_hidres)\n");
+    IOLog("HID: IOHIDResource registered (mi_hidres)\n");
 
 	return true;
 }

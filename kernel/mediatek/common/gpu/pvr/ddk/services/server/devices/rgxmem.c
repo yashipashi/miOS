@@ -494,7 +494,7 @@ IMG_BOOL RGXValidateAddressPermissions(PVRSRV_DEVICE_NODE *psDeviceNode,
 		if (sVDevAddr.uiAddr != RGX_PMMETA_PROTECT_HEAP_BASE)
 		{
 			PVR_DPF((PVR_DBG_ERROR,
-			         "%s: PMMETA_PROTECT flag set but valid heap was not used (0x%llx, heap 0x%llx).", /* mapple: addresses */
+			         "%s: PMMETA_PROTECT flag set but valid heap was not used (0x%llx, heap 0x%llx).", /* mios: addresses */
 			         __func__, (unsigned long long)sVDevAddr.uiAddr, (unsigned long long)RGX_PMMETA_PROTECT_HEAP_BASE));
 			return IMG_FALSE;
 		}

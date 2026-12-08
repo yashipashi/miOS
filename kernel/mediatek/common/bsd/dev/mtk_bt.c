@@ -3,13 +3,13 @@
  * Bluetooth on a MediaTek phone: the skeleton. It is the part of HakiOS's redwood_connsys.c Bluetooth (the Infinix Hot 20's working driver, MT6768 with
  * an MT6631 in CONNSYS; docs/bluetooth-x6826b.md) that does not depend on the phone: what iOS 16.5's bluetoothd needs from a kernel to take a
  * controller as its own -- the kernel control com.apple.uart.sk.bluetooth and the Skywalk kernel pipe behind it (mtk_btsk.c), the nodes it
- * opens, the service "bluetooth" in the registry (iokit/Kernel/arm/MappleBluetooth.cpp), H4 framing of what it writes, and the answers of a
+ * opens, the service "bluetooth" in the registry (iokit/Kernel/arm/MiOSBluetooth.cpp), H4 framing of what it writes, and the answers of a
  * MediaTek controller that Apple's stack does not take as they are. What is different on every phone -- how the combo chip is powered and its
  * firmware started, how the Bluetooth function is switched on, and how a packet gets to the controller and back -- is a table of operations,
  * struct mtkbt_platform, that a port fills in. Nothing here knows a register.
  *
  * It does nothing until the USB link asks for it or the boot does ("bt on", "bt up": mtk_bt_link and mtk_bt_boot below,
- * gated by the boot-arg mp_bt_steps) AND the platform is complete: every operation that is still missing is said and
+ * gated by the boot-arg mi_bt_steps) AND the platform is complete: every operation that is still missing is said and
  * nothing is made.
  *
  * The MT6781's platform is the Wi-Fi driver's STP over BTIF (bsd/dev/mt6631_wifi.c, mt6631_bt_*): CONNSYS comes up with "wifi on" and
@@ -38,8 +38,8 @@
 extern kern_return_t kernel_thread_start_priority(thread_continue_t continuation, void *parameter, integer_t priority, thread_t *new_thread);
 extern kern_return_t thread_terminate(thread_t thread);
 
-extern bool MappleBluetoothNode(void);                         /* iokit/Kernel/arm/MappleBluetooth.cpp: the service "bluetooth" */
-extern void MappleBluetoothAddress(const uint8_t *wifi);       /* its local-mac-address: the Wi-Fi address, one up */
+extern bool MiOSBluetoothNode(void);                         /* iokit/Kernel/arm/MiOSBluetooth.cpp: the service "bluetooth" */
+extern void MiOSBluetoothAddress(const uint8_t *wifi);       /* its local-mac-address: the Wi-Fi address, one up */
 extern void mtk_btsk_init(void);                            /* mtk_btsk.c: the Skywalk kernel pipe bluetoothd's packets go through */
 extern bool mtk_btsk_uuid(uuid_t out);
 extern void mtk_btsk_deliver(const uint8_t *bytes, unsigned length);
@@ -86,7 +86,7 @@ struct mtkbt_platform {
 	void    (*wake)(void);
 	/*
 	 * optional: the Wi-Fi radio's address, six bytes, for the registry's local-mac-address (the Bluetooth one is made of it, last byte + 1).
-	 * Leave it NULL when the Wi-Fi driver calls MappleBluetoothAddress() itself. Without an address from either,
+	 * Leave it NULL when the Wi-Fi driver calls MiOSBluetoothAddress() itself. Without an address from either,
 	 * bluetoothd says "No bluetooth on this device." and stops.
 	 */
 	int     (*wifi_address)(uint8_t out[6]);
@@ -248,7 +248,7 @@ static uint32_t skel_vsc_said;          /* vendor-command lines said since bluet
 static uint32_t skel_pair_said;         /* pairing, encryption and L2CAP signalling lines, the same */
 
 /*
- * sysctl kern.mapple_bt_quirks: more rules of these kinds without a rebuild, one bluetoothd log at a time. "mask:OCTET:BITS" ORs BITS (hex)
+ * sysctl kern.mios_bt_quirks: more rules of these kinds without a rebuild, one bluetoothd log at a time. "mask:OCTET:BITS" ORs BITS (hex)
  * into octet OCTET (decimal) of Read_Local_Supported_Commands; "done:OPCODE" (hex) answers that command as done, with no data, when the
  * controller does not know it. Space-separated, up to 8 of each; writing the list replaces it.
  */
@@ -301,7 +301,7 @@ skel_extra_sysctl(struct sysctl_oid *oidp, __unused void *arg1, __unused int arg
 	say("quirks now \"%s\": %u mask, %u done", skel_extra_text, skel_extra_masks, skel_extra_dones);
 	return 0;
 }
-SYSCTL_PROC(_kern, OID_AUTO, mapple_bt_quirks, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, skel_extra_sysctl, "A", "");
+SYSCTL_PROC(_kern, OID_AUTO, mios_bt_quirks, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, skel_extra_sysctl, "A", "");
 
 static bool
 skel_extra_is_done(uint16_t opcode)
@@ -1146,14 +1146,14 @@ skel_thread(void *arg, __unused wait_result_t w)
 			say("wifi_address gave no address of a station (%d, %02x:%02x:%02x:%02x:%02x:%02x): none is published", error,
 			    wifi[0], wifi[1], wifi[2], wifi[3], wifi[4], wifi[5]);
 		} else {
-			MappleBluetoothAddress(wifi);
+			MiOSBluetoothAddress(wifi);
 		}
 	}
 	/* iOS looks for the controller in the registry ("bluetooth"): without it BluetoothManager's attach fails with 9 and Settings' switch stays grey */
 	{
 		bool node = false;
 
-		for (unsigned tries = 0; tries < 40 && !(node = MappleBluetoothNode()); tries++) {
+		for (unsigned tries = 0; tries < 40 && !(node = MiOSBluetoothNode()); tries++) {
 			delay_for_interval(250, NSEC_PER_MSEC);
 		}
 		if (!node) {
@@ -1178,7 +1178,7 @@ out:
 	thread_terminate(current_thread());
 }
 
-/* "bt up" once, at boot, when the platform is ready: Bluetooth comes up by itself, Wi-Fi or not (mp_bt_steps >= 2; gives up after 120 s) */
+/* "bt up" once, at boot, when the platform is ready: Bluetooth comes up by itself, Wi-Fi or not (mi_bt_steps >= 2; gives up after 120 s) */
 static void
 skel_boot_thread(__unused void *arg, __unused wait_result_t w)
 {
@@ -1199,14 +1199,14 @@ mtk_bt_boot(void)
 	int steps = 0;
 	thread_t thread;
 
-	PE_parse_boot_argn("mp_bt_steps", &steps, sizeof(steps));
+	PE_parse_boot_argn("mi_bt_steps", &steps, sizeof(steps));
 	if (steps >= 2 && kernel_thread_start(skel_boot_thread, NULL, &thread) == KERN_SUCCESS) {
 		thread_deallocate(thread);
 	}
 }
 
 /*
- * USB link "bt [status|on|up]". Boot-arg mp_bt_steps: how far it may go (default 0: status only). 1 on: Bluetooth's function on and the
+ * USB link "bt [status|on|up]". Boot-arg mi_bt_steps: how far it may go (default 0: status only). 1 on: Bluetooth's function on and the
  * six HCI commands, nothing shown to iOS. 2 up: then the registry's service, the nodes, the kernel control, the Skywalk pipe and the bridge,
  * which runs until the next boot.
  */
@@ -1223,7 +1223,7 @@ mtk_bt_link(const char *args, char *out, size_t len)
 	}
 	if (steps < 0) {
 		steps = 0;
-		PE_parse_boot_argn("mp_bt_steps", &steps, sizeof(steps));
+		PE_parse_boot_argn("mi_bt_steps", &steps, sizeof(steps));
 	}
 	level = strncmp(args, "on", 2) == 0 ? 1 : strncmp(args, "up", 2) == 0 ? 2 : 0;
 	lck_mtx_lock(&skel_lock);
@@ -1233,10 +1233,10 @@ mtk_bt_link(const char *args, char *out, size_t len)
 	}
 	lck_mtx_unlock(&skel_lock);
 	if (level == 0) {
-		snprintf(out, len, "bt: %s, mp_bt_steps=%d; last probe %u of 6; packets out %u, in %u\n",
+		snprintf(out, len, "bt: %s, mi_bt_steps=%d; last probe %u of 6; packets out %u, in %u\n",
 		    state == 0 ? "idle" : state == 1 ? "starting" : "the bridge runs", steps, skel_good, skel_said_out, skel_said_in);
 	} else if ((int)level > steps) {
-		snprintf(out, len, "bt %s needs mp_bt_steps=%lu (now %d)\n", level == 1 ? "on" : "up", (unsigned long)level, steps);
+		snprintf(out, len, "bt %s needs mi_bt_steps=%lu (now %d)\n", level == 1 ? "on" : "up", (unsigned long)level, steps);
 	} else if (state != 0) {
 		snprintf(out, len, "bt: already running (bt status)\n");
 	} else if (kernel_thread_start_priority(skel_thread, (void *)level, 81 /* BASEPRI_KERNEL */, &thread) != KERN_SUCCESS) {

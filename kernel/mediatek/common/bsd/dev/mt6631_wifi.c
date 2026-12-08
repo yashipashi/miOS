@@ -1091,7 +1091,7 @@ m55_rail_status(char *out, size_t len, size_t o)
 		{ "VCN33_1", 5, 0x1c3f, 0x1db1, 0x1c43 }, { "VCN33_2", 5, 0x1c4d, 0x1db5, 0x1c51 },
 	};
 	if (mtk_spmi_ready() != 1) {
-		say("pmic: SPMI not ready (MTKSpmi: ADT spmi node + mp_spmi=1): rails not read\n");
+		say("pmic: SPMI not ready (MTKSpmi: ADT spmi node + mi_spmi=1): rails not read\n");
 		return o;
 	}
 	say("pmic:");
@@ -1295,7 +1295,7 @@ m55_spmi_check(const char *who, char *out, size_t len, size_t *po)
 	size_t o = *po;
 	bool ok = mtk_spmi_ready() == 1;
 	if (!ok) {
-		say("%s: no SPMI (MTKSpmi: ADT spmi node + mp_spmi=1): the rails cannot be switched, refused\n", who);
+		say("%s: no SPMI (MTKSpmi: ADT spmi node + mi_spmi=1): the rails cannot be switched, refused\n", who);
 	}
 	*po = o;
 	return ok;
@@ -1517,10 +1517,10 @@ m55_on(char *out, size_t len, size_t o)
 	}
 	mt6631_wifi_wide = 1;                   /* XNU's RAM is all above 4 GiB here; the remap and WFDMA take 36 bits */
 	{
-		/* LK's CONNSYS memory (below 2 GiB, open to CONN in the EMI MPU), unless mp_wifi_emi_lk=0 */
+		/* LK's CONNSYS memory (below 2 GiB, open to CONN in the EMI MPU), unless mi_wifi_emi_lk=0 */
 		uint64_t lkpa = 0, lksz = 0;
 		uint32_t useLK = 1;
-		PE_parse_boot_argn("mp_wifi_emi_lk", &useLK, sizeof(useLK));
+		PE_parse_boot_argn("mi_wifi_emi_lk", &useLK, sizeof(useLK));
 		if (useLK && m55_fdt_find("consys@18002000", "emi-addr", &lkpa) &&
 		    m55_fdt_find("consys@18002000", "emi-size", &lksz) && lkpa != 0 && lksz >= EMI_SIZE) {
 			vw.emi = mt6631_wifi_emi_fixed(lkpa, EMI_SIZE);
@@ -1534,10 +1534,10 @@ m55_on(char *out, size_t len, size_t o)
 		vw.emi = mt6631_wifi_emi_alloc(EMI_SIZE, &vw.emiPA);
 	}
 	{
-		/* the WFDMA rings and buffers (wifi_fw's DMA_SIZE, 0x48000) in LK's Wi-Fi memory, unless mp_wifi_dma_lk=0 */
+		/* the WFDMA rings and buffers (wifi_fw's DMA_SIZE, 0x48000) in LK's Wi-Fi memory, unless mi_wifi_dma_lk=0 */
 		uint64_t wpa = 0, wsz = 0;
 		uint32_t useLK = 1;
-		PE_parse_boot_argn("mp_wifi_dma_lk", &useLK, sizeof(useLK));
+		PE_parse_boot_argn("mi_wifi_dma_lk", &useLK, sizeof(useLK));
 		if (useLK && !(m55_fdt_find("wifi@18000000", "emi-addr", &wpa) && wpa != 0 &&
 		    m55_fdt_find("wifi@18000000", "emi-size", &wsz))) {
 			/* LK leaves wifi's emi-addr 0 but reserves it: "mblock-40-shared-dma-pool_wifi-reserve-" (6 MiB) */
@@ -2109,7 +2109,7 @@ mt6631_bt_wake(void)
 #define TX0_N                   32              /* data ring: 32 entries at 0x41000, 2 KiB buffers in ring 3's area */
 #define TX0_BUF                 0x800
 #define RING_LEN(n)             ((n) == 0 ? TX0_N : RING_N)
-#define OFF_RX(n)               (wd.rxOff[n])   /* 0x400 / 0x500; RX ring 0 at 0x48000 with kern.mapple_wifi_rxring > 16 */
+#define OFF_RX(n)               (wd.rxOff[n])   /* 0x400 / 0x500; RX ring 0 at 0x48000 with kern.mios_wifi_rxring > 16 */
 #define OFF_TXBUF               0x01000u        /* ring 3 then ring 15 buffers: 16 x 4 KiB each */
 #define OFF_RXBUF(n)            (wd.rxBufOff[n])        /* 0x31000 / 0x21000; 0x49000 for a big RX ring 0 */
 #define RXN(n)                  (wd.rxN[n])
@@ -2143,7 +2143,7 @@ desc(uint32_t off, uint32_t i)
 extern void flush_dcache(vm_offset_t addr, unsigned length, boolean_t phys);
 
 /*
- * Boot-arg mp_wifi_rx (default 6): bit 0, a descriptor's status word is read only after its line is cleaned and
+ * Boot-arg mi_wifi_rx (default 6): bit 0, a descriptor's status word is read only after its line is cleaned and
  * invalidated through the cacheable mapping, with barriers after the DMA index is read and between a done bit and its
  * buffer; bit 1, each resync skip is logged with the whole ring; bit 2, RX entries go back to the DMA four at a time,
  * a whole 64-byte line once all four are done with: the CPU never writes or cleans a line the DMA still owns part of
@@ -2155,39 +2155,39 @@ rx_mode(void)
 	static int mode = -1;
 	if (mode < 0) {
 		int m = 6;
-		PE_parse_boot_argn("mp_wifi_rx", &m, sizeof(m));
+		PE_parse_boot_argn("mi_wifi_rx", &m, sizeof(m));
 		mode = m;
 	}
 	return mode;
 }
 
-/* sysctl kern.mapple_wifi_rxholes: the resync steps over a hole of any length, not only one entry (frames in it are lost) */
+/* sysctl kern.mios_wifi_rxholes: the resync steps over a hole of any length, not only one entry (frames in it are lost) */
 static int rx_holes;
-SYSCTL_INT(_kern, OID_AUTO, mapple_wifi_rxholes, CTLFLAG_RW | CTLFLAG_LOCKED, &rx_holes, 0, "");
-/* sysctl kern.mapple_wifi_rxring: entries of the data RX ring (16 default; 32, 64, 128), taken when the radio comes up */
+SYSCTL_INT(_kern, OID_AUTO, mios_wifi_rxholes, CTLFLAG_RW | CTLFLAG_LOCKED, &rx_holes, 0, "");
+/* sysctl kern.mios_wifi_rxring: entries of the data RX ring (16 default; 32, 64, 128), taken when the radio comes up */
 static int rx_ring = 16;
-SYSCTL_INT(_kern, OID_AUTO, mapple_wifi_rxring, CTLFLAG_RW | CTLFLAG_LOCKED, &rx_ring, 0, "");
+SYSCTL_INT(_kern, OID_AUTO, mios_wifi_rxring, CTLFLAG_RW | CTLFLAG_LOCKED, &rx_ring, 0, "");
 /*
  * Throughput and robustness switches (old behaviour by default), read at each join unless said otherwise:
- * kern.mapple_wifi_ampdu   bits: 0x1 TX A-MPDU (STA record ucTxAmpdu; off since 0153's stall), 0x2 RX block ack
- *                          (ucRxAmpdu + ucRxBaSize kern.mapple_wifi_basize) with host reordering (EVENT_RX_ADDBA)
- * kern.mapple_wifi_basize  RX BA window offered (default 32; at most 64)
- * kern.mapple_wifi_rotime  ms a hole in the reorder window is waited for (default 50)
- * kern.mapple_wifi_poll    0 old (2 ms sleep when connected), 1 adaptive: no sleep while RX/TX made progress,
+ * kern.mios_wifi_ampdu   bits: 0x1 TX A-MPDU (STA record ucTxAmpdu; off since 0153's stall), 0x2 RX block ack
+ *                          (ucRxAmpdu + ucRxBaSize kern.mios_wifi_basize) with host reordering (EVENT_RX_ADDBA)
+ * kern.mios_wifi_basize  RX BA window offered (default 32; at most 64)
+ * kern.mios_wifi_rotime  ms a hole in the reorder window is waited for (default 50)
+ * kern.mios_wifi_poll    0 old (2 ms sleep when connected), 1 adaptive: no sleep while RX/TX made progress,
  *                          256 packets per pass, 1 ms idle (live)
- * kern.mapple_wifi_ps      CMD_POWER_SAVE_MODE after a join / "wifi resta": 0 CAM (old), 1 max PSP, 2 fast PSP
- * kern.mapple_wifi_bgscan  1 (old) scans while connected go to the firmware, 0 answered from the last results (live)
- * kern.mapple_wifi_rejoin  1: after an involuntary loss (deauth, beacon timeout) the driver rejoins the same network
+ * kern.mios_wifi_ps      CMD_POWER_SAVE_MODE after a join / "wifi resta": 0 CAM (old), 1 max PSP, 2 fast PSP
+ * kern.mios_wifi_bgscan  1 (old) scans while connected go to the firmware, 0 answered from the last results (live)
+ * kern.mios_wifi_rejoin  1: after an involuntary loss (deauth, beacon timeout) the driver rejoins the same network
  *                          itself, 3 tries 3 s apart, unless wifid asks for a join or leave first (default 0)
  */
 static int ampdu_var, ba_size = 32, ro_ms = 50, poll_var, ps_mode, bg_scan = 1, rejoin_var;
-SYSCTL_INT(_kern, OID_AUTO, mapple_wifi_ampdu, CTLFLAG_RW | CTLFLAG_LOCKED, &ampdu_var, 0, "");
-SYSCTL_INT(_kern, OID_AUTO, mapple_wifi_basize, CTLFLAG_RW | CTLFLAG_LOCKED, &ba_size, 0, "");
-SYSCTL_INT(_kern, OID_AUTO, mapple_wifi_rotime, CTLFLAG_RW | CTLFLAG_LOCKED, &ro_ms, 0, "");
-SYSCTL_INT(_kern, OID_AUTO, mapple_wifi_poll, CTLFLAG_RW | CTLFLAG_LOCKED, &poll_var, 0, "");
-SYSCTL_INT(_kern, OID_AUTO, mapple_wifi_ps, CTLFLAG_RW | CTLFLAG_LOCKED, &ps_mode, 0, "");
-SYSCTL_INT(_kern, OID_AUTO, mapple_wifi_bgscan, CTLFLAG_RW | CTLFLAG_LOCKED, &bg_scan, 0, "");
-SYSCTL_INT(_kern, OID_AUTO, mapple_wifi_rejoin, CTLFLAG_RW | CTLFLAG_LOCKED, &rejoin_var, 0, "");
+SYSCTL_INT(_kern, OID_AUTO, mios_wifi_ampdu, CTLFLAG_RW | CTLFLAG_LOCKED, &ampdu_var, 0, "");
+SYSCTL_INT(_kern, OID_AUTO, mios_wifi_basize, CTLFLAG_RW | CTLFLAG_LOCKED, &ba_size, 0, "");
+SYSCTL_INT(_kern, OID_AUTO, mios_wifi_rotime, CTLFLAG_RW | CTLFLAG_LOCKED, &ro_ms, 0, "");
+SYSCTL_INT(_kern, OID_AUTO, mios_wifi_poll, CTLFLAG_RW | CTLFLAG_LOCKED, &poll_var, 0, "");
+SYSCTL_INT(_kern, OID_AUTO, mios_wifi_ps, CTLFLAG_RW | CTLFLAG_LOCKED, &ps_mode, 0, "");
+SYSCTL_INT(_kern, OID_AUTO, mios_wifi_bgscan, CTLFLAG_RW | CTLFLAG_LOCKED, &bg_scan, 0, "");
+SYSCTL_INT(_kern, OID_AUTO, mios_wifi_rejoin, CTLFLAG_RW | CTLFLAG_LOCKED, &rejoin_var, 0, "");
 
 /* RX entry i of ring r is done with (copied out or stepped over): rearm it and give it back to the DMA */
 static void
@@ -2226,7 +2226,7 @@ wfdma_setup(void)
 	wd.rxBufOff[0] = 0x31000;
 	wd.rxBufOff[1] = 0x21000;
 	if (rx_ring > RING_N) {
-		/* kern.mapple_wifi_rxring: the data ring (0) past DMA_SIZE, if the DMA memory reaches that far */
+		/* kern.mios_wifi_rxring: the data ring (0) past DMA_SIZE, if the DMA memory reaches that far */
 		uint32_t n = rx_ring >= RXN_MAX ? RXN_MAX : rx_ring >= 64 ? 64 : 32;
 		uint64_t pa = 0;
 		if (mt6631_wifi_dma_alloc(0x49000 + BUF_SZ * n, &pa) == wd.va && pa == wd.pa) {
@@ -3203,7 +3203,7 @@ rx_queue(mbuf_t m)
 /*
  * RX block ack, host reordering (gen4m qmProcessPktWithReordering, simplified): per TID a window of up to 64
  * sequence numbers from EVENT_RX_ADDBA's SSN; frames in order go up at once, the others wait in their slot until the
- * hole fills, the window moves past them, or kern.mapple_wifi_rotime ms pass.
+ * hole fills, the window moves past them, or kern.mios_wifi_rotime ms pass.
  */
 #define RO_SLOTS                64
 static struct {
@@ -4027,7 +4027,7 @@ static struct {
 	uint32_t ringFull, reused;
 	uint8_t  firstReport[16];       /* raw bytes of the first MSDU report (wifi sta) */
 	uint32_t reports, lost, full;
-	int      txsSeen;               /* kern.mapple_wifi_txs value the countdown was armed from */
+	int      txsSeen;               /* kern.mios_wifi_txs value the countdown was armed from */
 	uint32_t txsLeft;               /* data frames still to send with a PID (TX status from the firmware) */
 	uint8_t  pid;                   /* last PID, 1..127 */
 	uint16_t pidRate[128];          /* rate code the frame with that PID was queued with (0xffff = auto) */
@@ -4175,29 +4175,29 @@ tx_report(const uint8_t *b, uint32_t n)
 }
 
 /*
- * sysctl kern.mapple_wifi_txfix: 0 = data at auto rate (the WTBL's, from the firmware's rate adaptation), 1 = every data
+ * sysctl kern.mios_wifi_txfix: 0 = data at auto rate (the WTBL's, from the firmware's rate adaptation), 1 = every data
  * frame at the fixed management rate (as EAPOL), 2 = 1 and unprotected, 3 = every data frame at the fixed rate code
- * kern.mapple_wifi_txrate (TXD DW6 [31:16]: rate [5:0], mode [8:6] 0 CCK 1 OFDM 2 HT 4 VHT, STBC bit 11, LDPC bit 13,
+ * kern.mios_wifi_txrate (TXD DW6 [31:16]: rate [5:0], mode [8:6] 0 CCK 1 OFDM 2 HT 4 VHT, STBC bit 11, LDPC bit 13,
  * short GI bit 14; 0x0080 = HT MCS 0, 0x0087 = HT MCS 7, 0x2080 = HT MCS 0 + LDPC, 0x0880 = HT MCS 0 + STBC).
  */
 static int tx_fix = 0;                  /* auto rate: works since the STA record drops LDPC/STBC we cannot send (htcap 0x21), MCS 7 acked 25 Nov */
-SYSCTL_INT(_kern, OID_AUTO, mapple_wifi_txfix, CTLFLAG_RW | CTLFLAG_LOCKED, &tx_fix, 0, "");
+SYSCTL_INT(_kern, OID_AUTO, mios_wifi_txfix, CTLFLAG_RW | CTLFLAG_LOCKED, &tx_fix, 0, "");
 static int tx_rate = 0x0080;
-SYSCTL_INT(_kern, OID_AUTO, mapple_wifi_txrate, CTLFLAG_RW | CTLFLAG_LOCKED, &tx_rate, 0, "");
+SYSCTL_INT(_kern, OID_AUTO, mios_wifi_txrate, CTLFLAG_RW | CTLFLAG_LOCKED, &tx_rate, 0, "");
 /*
- * sysctl kern.mapple_wifi_txs: the next N data frames carry a PID with TXS-to-MCU (TXD DW5), the firmware answers each
+ * sysctl kern.mios_wifi_txs: the next N data frames carry a PID with TXS-to-MCU (TXD DW5), the firmware answers each
  * with EVENT_TX_DONE (status 0 ok / 1 lifetime / 2 RTS / 3 no ACK / 4 aging / 5 flushed, TX count, final rate) and the
  * first 48 are logged ("WIFI: txs ..."). Armed at each join and whenever the value changes (write 0, then N, to re-arm).
  */
 static int tx_status = 24;
-SYSCTL_INT(_kern, OID_AUTO, mapple_wifi_txs, CTLFLAG_RW | CTLFLAG_LOCKED, &tx_status, 0, "");
+SYSCTL_INT(_kern, OID_AUTO, mios_wifi_txs, CTLFLAG_RW | CTLFLAG_LOCKED, &tx_status, 0, "");
 /*
- * sysctl kern.mapple_wifi_txd (bits, data TXD variants): 0x1 BA disable (DW2 bit 29), 0x2 SPE_IDX_SEL = WTBL (DW7 bit 10)
+ * sysctl kern.mios_wifi_txd (bits, data TXD variants): 0x1 BA disable (DW2 bit 29), 0x2 SPE_IDX_SEL = WTBL (DW7 bit 10)
  */
 static int tx_dvar = 0;
-SYSCTL_INT(_kern, OID_AUTO, mapple_wifi_txd, CTLFLAG_RW | CTLFLAG_LOCKED, &tx_dvar, 0, "");
+SYSCTL_INT(_kern, OID_AUTO, mios_wifi_txd, CTLFLAG_RW | CTLFLAG_LOCKED, &tx_dvar, 0, "");
 /*
- * sysctl kern.mapple_wifi_htcap (bits): what the STA record (CMD_UPDATE_STA_RECORD, state 3) passes of the AP's HT
+ * sysctl kern.mios_wifi_htcap (bits): what the STA record (CMD_UPDATE_STA_RECORD, state 3) passes of the AP's HT
  * capabilities, read at each join or "wifi resta":
  *   0x01 gen4m: drop LDPC (bit 0) and RX STBC (bits 8-9) when our NIC capability says we cannot transmit them
  *        (rlmProcessAssocRsp with ucTxLdpc / ucTxStbc ANDed with CAP_PHY_CAP in nicCfgChipCapPhyCap); both when unknown
@@ -4209,7 +4209,7 @@ SYSCTL_INT(_kern, OID_AUTO, mapple_wifi_txd, CTLFLAG_RW | CTLFLAG_LOCKED, &tx_dv
  *   0x40 drop TX beamforming, ASEL and extended capabilities
  */
 static int ht_var = 0x21;
-SYSCTL_INT(_kern, OID_AUTO, mapple_wifi_htcap, CTLFLAG_RW | CTLFLAG_LOCKED, &ht_var, 0, "");
+SYSCTL_INT(_kern, OID_AUTO, mios_wifi_htcap, CTLFLAG_RW | CTLFLAG_LOCKED, &ht_var, 0, "");
 
 #define RATE_AUTO               0xffff
 
@@ -4436,7 +4436,7 @@ hw_sta_rec(uint8_t state)
 		const uint8_t *h = ie_find(sj.mgmt + 30, sj.mgmtLen - 30, 45, NULL);
 		if (h && h[1] == 26) {
 			/*
-			 * The AP's HT capabilities as gen4m's rlmProcessAssocRsp keeps them (kern.mapple_wifi_htcap). 25 Nov,
+			 * The AP's HT capabilities as gen4m's rlmProcessAssocRsp keeps them (kern.mios_wifi_htcap). 25 Nov,
 			 * MT6855 + an iPhone hotspot: with the AP's set passed through, auto-rate data never reached the AP
 			 * (fixed-rate data did). gen4m drops LDPC / RX STBC the chip cannot transmit: the firmware's rate
 			 * adaptation takes the STA record's bits as they are.
@@ -4573,7 +4573,7 @@ hw_bss_info(bool connected)
 	return cmd_set(CID_UPDATE_BSS_INFO, p, sizeof(p));
 }
 
-/* CMD_POWER_SAVE_MODE (CMD_PS_PROFILE: BSS, profile): kern.mapple_wifi_ps, CAM by default */
+/* CMD_POWER_SAVE_MODE (CMD_PS_PROFILE: BSS, profile): kern.mios_wifi_ps, CAM by default */
 static void
 hw_ps(void)
 {
@@ -4778,7 +4778,7 @@ bt_conn(bool hold)
 }
 
 /*
- * Boot-arg mp_wifi_steps: how far the link and the WLAN layer may go (default 0: status only). 1 detect (the A-die
+ * Boot-arg mi_wifi_steps: how far the link and the WLAN layer may go (default 0: status only). 1 detect (the A-die
  * probe, Android's at every boot, restored after), 2 on/off (rails incl. VCN33's voltage, MTCMOS, RAM patches),
  * 3 wmt/fw/cap, 4 init/up/scan (and power from Settings), 5 join/leave/sta/ring (and joins from Settings).
  */
@@ -4788,16 +4788,16 @@ wifi_steps(void)
 	static int steps = -1;
 	if (steps < 0) {
 		int s = 0;
-		PE_parse_boot_argn("mp_wifi_steps", &s, sizeof(s));
+		PE_parse_boot_argn("mi_wifi_steps", &s, sizeof(s));
 		steps = s;
 	}
 	return steps;
 }
 
 static uint8_t tx_buf[2048];
-static bool step_moved;                         /* the last sta_step moved packets (kern.mapple_wifi_poll=1) */
+static bool step_moved;                         /* the last sta_step moved packets (kern.mios_wifi_poll=1) */
 
-/* kern.mapple_wifi_rejoin: the last join wifid asked for, and the driver's own retries after a loss */
+/* kern.mios_wifi_rejoin: the last join wifid asked for, and the driver's own retries after a loss */
 static struct {
 	struct vwl_join last;
 	bool     have;
@@ -4825,7 +4825,7 @@ sta_step(char *out, size_t len, size_t *po)
 		if (want && !wl.init && wifi_steps() < 4) {
 			if (!said) {
 				said = true;
-				say("power: the radio stays off (mp_wifi_steps=%d, needs 4)\n", wifi_steps());
+				say("power: the radio stays off (mi_wifi_steps=%d, needs 4)\n", wifi_steps());
 			}
 		} else if (want && !wl.init) {
 			o = wifi_up(out, len, o);
@@ -4871,7 +4871,7 @@ sta_step(char *out, size_t len, size_t *po)
 		if (!wl.init) {
 			vn.bits |= NOTE_SCAN;           /* radio off: an empty answer */
 		} else if (sj.link && !bg_scan) {
-			sta_scan_done_locked();         /* kern.mapple_wifi_bgscan=0: the results we have */
+			sta_scan_done_locked();         /* kern.mios_wifi_bgscan=0: the results we have */
 		} else if (!wl.scanBusy && sj.state != 2 && sj.state != 3) {
 			if (scan_send(sc.ssid, sc.ssid_len, sc.ch, sc.nch, sc.passive, out, len, &o) != 0) {
 				sta_scan_done_locked();
@@ -4883,7 +4883,7 @@ sta_step(char *out, size_t len, size_t *po)
 		return false;
 	}
 
-	/* RX: up to 64 packets (256 with kern.mapple_wifi_poll=1) */
+	/* RX: up to 64 packets (256 with kern.mios_wifi_poll=1) */
 	int rxMax = poll_var ? 256 : 64, rxGot = 0, txGot = 0;
 	for (; rxGot < rxMax; rxGot++) {
 		int kind;
@@ -4934,7 +4934,7 @@ sta_step(char *out, size_t len, size_t *po)
 		if (rejoin_var && rj.have) {
 			rj.tries = 0;
 			rj.at = now + ms_abs(3000);
-			say("rejoin: in 3 s (kern.mapple_wifi_rejoin)\n");
+			say("rejoin: in 3 s (kern.mios_wifi_rejoin)\n");
 		}
 	}
 	if (rj.at && now > rj.at && sj.state == 0 && !sj.link && rj.have) {
@@ -4974,12 +4974,12 @@ vw_worker(__unused void *arg, __unused wait_result_t wr)
 		struct timespec ts = { 0, (busy ? 1 : link ? (poll_var ? 1 : 2) : 20) * NSEC_PER_MSEC };
 		static uint32_t spins;
 		if (poll_var && step_moved && ++spins < 64) {
-			continue;                       /* kern.mapple_wifi_poll=1: straight on while packets move */
+			continue;                       /* kern.mios_wifi_poll=1: straight on while packets move */
 		}
 		spins = 0;
 		lck_mtx_lock(&vs_mtx);
 		if (vs.req == 0 && vs.txn == 0) {
-			(void)msleep(&vw_chan, &vs_mtx, PZERO | PDROP, "mp_wifi", up ? &ts : NULL);
+			(void)msleep(&vw_chan, &vs_mtx, PZERO | PDROP, "mi_wifi", up ? &ts : NULL);
 		} else {
 			lck_mtx_unlock(&vs_mtx);
 		}
@@ -5274,7 +5274,7 @@ mt6631_wifi_link(const char *args, char *out, size_t len)
 	};
 	for (unsigned i = 0; i < sizeof(need) / sizeof(need[0]); i++) {
 		if (strncmp(args, need[i].cmd, strlen(need[i].cmd)) == 0 && need[i].step > steps) {
-			snprintf(out, len, "wifi %s needs mp_wifi_steps=%d (now %d)\n", need[i].cmd, need[i].step, steps);
+			snprintf(out, len, "wifi %s needs mi_wifi_steps=%d (now %d)\n", need[i].cmd, need[i].step, steps);
 			return;
 		}
 	}
@@ -5302,7 +5302,7 @@ mt6631_wifi_link(const char *args, char *out, size_t len)
 	} else if (strncmp(args, "sta", 3) == 0) {
 		o = wifi_sta(out, len, o);
 	} else if (strncmp(args, "resta", 5) == 0) {
-		/* BSS info + STA record (state 3) again with the current kern.mapple_wifi_htcap, keys left alone */
+		/* BSS info + STA record (state 3) again with the current kern.mios_wifi_htcap, keys left alone */
 		if (!sj.link) {
 			say("resta: not connected\n");
 		} else {

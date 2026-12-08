@@ -23,7 +23,7 @@
  * CPU_ON; the scheduler does not know the A76s are faster (no AMP/P-E
  * clusters yet).
  */
-#define MAPPLE_SMP_MAX_CPUS         8
+#define MIOS_SMP_MAX_CPUS         8
 
 #define ARM_ARCH_TIMER
 #define __ARM_ARCH__              8
@@ -47,8 +47,8 @@
  * virt, hyp) instead of the usual 13/14/11/10: the virtual timer XNU uses
  * (CNTV) is INTID 16 + 3 = 19.
  */
-#define MAPPLE_VTIMER_INTID        19
-#define MAPPLE_IPI_SGI             1       // SGI used for cross-CPU signals
+#define MIOS_VTIMER_INTID        19
+#define MIOS_IPI_SGI             1       // SGI used for cross-CPU signals
 
 #define GIC_SPURIOUS_IRQ          1023    // IRQ no. for GIC spurious interrupt
 

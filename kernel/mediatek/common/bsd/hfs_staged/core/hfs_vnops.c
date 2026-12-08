@@ -4561,7 +4561,7 @@ hfs_vnop_renamex(struct vnop_renamex_args *ap)
 			struct componentname tmpcn = *tcnp;
 			char tmpname[48];
 
-			tmpcn.cn_namelen = snprintf(tmpname, sizeof(tmpname), ".mapple-swap-%u-%u", VTOC(tvp)->c_fileid,
+			tmpcn.cn_namelen = snprintf(tmpname, sizeof(tmpname), ".mios-swap-%u-%u", VTOC(tvp)->c_fileid,
 			    VTOC(fvp)->c_fileid);
 			tmpcn.cn_nameptr = tmpname;
 			tmpcn.cn_hash = 0;

@@ -1,11 +1,11 @@
-# The moto g power 5G - 2023's device tree values, for build/mapple/tools/mkadt.py (with tools/soc/mt6855.py).
+# The moto g power 5G - 2023's device tree values, for build/mios/tools/mkadt.py (with tools/soc/mt6855.py).
 import os
 import hashlib
 from pathlib import Path
 
-# 6 GB of RAM, 0x40000000-0x1c0000000. With mp_mem4g (the default since 7 Dec 2026) the shim (mapple/loader/shim/loader.c, DEVONN)
+# 6 GB of RAM, 0x40000000-0x1c0000000. With mi_mem4g (the default since 7 Dec 2026) the shim (mios/loader/shim/loader.c, DEVONN)
 # gives XNU all of it from the first 32 MiB-aligned base past the shim, minus LK's reservations as holes: 5.7 GB.
-# Without it (mp_mem4g=0), this range: XNU gets 2.5 GiB from 0x100000000: the range the phone's own LK memory table
+# Without it (mi_mem4g=0), this range: XNU gets 2.5 GiB from 0x100000000: the range the phone's own LK memory table
 # (mblock v3, decoded from the V5 and V23 captures) left free of every reservation -- TEE, ATF, SSPM, the modem, LK's
 # framebuffer and Android's CMA pools all lie below it. 3 GiB from the same base was refused by that table. The shim
 # checks the range again against LK's /reserved-memory, its tree, its initrd and the framebuffer at every boot.
@@ -19,7 +19,7 @@ BASEBAND_CHIPSET = 'mt6855'
 PRODUCT_NAME = 'moto g power 5G - 2023'
 DISPLAY_GAMUT = 'sRGB'    # the panel is shown as 8-bit BGRA
 # About: serial-number is a placeholder the shim overwrites at each boot with LK's androidboot.serialno.
-ABOUT = dict(serial='MAPPLE0000000000', model='XT2311-3', region='', regulatory='XT2311-3')
+ABOUT = dict(serial='MIOS000000000000', model='XT2311-3', region='', regulatory='XT2311-3')
 
 
 SPEAKER_PROFILE_SHA256 = 'b4d0233d769577ca14125fd48298b239ccabc1ea3f7eff605b6937f7b1c7fc43'  # ACF channel 1, Bypass
@@ -118,7 +118,7 @@ def devices(a, ph, phandle, gic_ph, ecid, flags):
         ]))
     if os.environ.get('DEVONN_ADT_SPMI', '1') == '1':
         # SPMI master (iokit/Kernel/arm/MTKSpmi.cpp; on by default since 25 Nov 2026, the bus read the three PMICs'
-        # ids; DEVONN_ADT_SPMI=0 drops the node, mp_spmi=0 stops the driver): stock DT spmi@1c804000
+        # ids; DEVONN_ADT_SPMI=0 drops the node, mi_spmi=0 stops the driver): stock DT spmi@1c804000
         # "mediatek,mt6855-spmi", reg pmif 0x1c804000 (0x8ff) and spmimst 0x1c801000 (0x100); slaves MT6363 = 4,
         # MT6369 = 5, MT6685 = 9. Its child: the MT6363's keys (MT6363Keys.cpp), stock mt6363keys power = KEY_POWER,
         # home = KEY_VOLUMEDOWN; TOPSTATUS bits 1 (PWRKEY_DEB) and 3 (HOMEKEY_DEB), 1 = released (LK's last read
@@ -134,7 +134,7 @@ def devices(a, ph, phandle, gic_ph, ecid, flags):
             ('poll-ms', u32(30)),
         ])]))
     if os.environ.get('DEVONN_ADT_PVR', '1') == '1':
-        # PowerVR BXM-8-256 (iokit/Kernel/arm/PVRGPU.cpp; does nothing without the boot-arg mp_pvr=1): stock DT
+        # PowerVR BXM-8-256 (iokit/Kernel/arm/PVRGPU.cpp; does nothing without the boot-arg mi_pvr=1): stock DT
         # rgx@13000000 (SPI 0x10d level high) plus the power blocks gpufreq_mt6855.c uses: SPM 0x1c001000, MFG_RPC
         # 0x13f90000, MFG_PLL 0x13fa0000, MFG_TOP_CONFIG 0x13fbf000, INFRACFG_AO 0x10001000 (bus protection).
         out.append(node('rgx', [
@@ -164,7 +164,7 @@ def devices(a, ph, phandle, gic_ph, ecid, flags):
             ph(),
             ('compatible', cstr('mediatek,mt6781-gpio')),
             ('reg', io(0x10005000, 0x1000)),
-            # + the cameras' (bsd/dev/devonn_cam.c, mapple/research/devonn-camera-sensors.md): rails GPIO9/10/194/195/
+            # + the cameras' (bsd/dev/devonn_cam.c, mios/research/devonn-camera-sensors.md): rails GPIO9/10/194/195/
             # 198/205, AF 199, resets 29-32.
             ('output-pins', u32(3, 12, 73, 74, 75, 162, 182, 9, 10, 29, 30, 31, 32, 194, 195, 198, 199, 205)),
         ]))
@@ -213,14 +213,14 @@ def devices(a, ph, phandle, gic_ph, ecid, flags):
     ]))
     # The MT6375 charger / fuel gauge (stock DT i2c@11b20000 mt6375@34; PMU bank 0x34) on I2C5, read by
     # bsd/dev/devonn_battery.c. Interrupt 405, clock imp_iic_wrap3 (0x11b21000) bit 0. Stock runs it at 1 MHz;
-    # MTKI2C goes to 400 kHz. MTKI2C leaves the bus alone unless boot-arg mp_bat is non-zero.
+    # MTKI2C goes to 400 kHz. MTKI2C leaves the bus alone unless boot-arg mi_bat is non-zero.
     out.append(node('i2c5', [
         ph(), ('compatible', cstr('mediatek,mt6983-i2c')),
         ('reg', io(0x11b20000, 0x1000) + io(0x11b21000, 0x1000)),
         ('interrupt-parent', u32(gic_ph)), ('interrupts', spi(405, a.IRQ_LEVEL_HIGH)),
         ('bus-id', u32(5)), ('imp-cg-bit', u32(0)),
         ('source-clock', u32(124800000)), ('clock-div', u32(1)),
-        ('clock-frequency', u32(400000)), ('enable-boot-arg', cstr('mp_bat')),
+        ('clock-frequency', u32(400000)), ('enable-boot-arg', cstr('mi_bat')),
     ]))
     # devonn-display.dtsi places the panel's LED controller on I2C6.
     out.append(node('i2c6', [
@@ -244,7 +244,7 @@ def devices(a, ph, phandle, gic_ph, ecid, flags):
         ('afe-base', u32(0x11050000)), ('pericfg-base', u32(0x11036000)),
         ('gpio-base', u32(0x10005000)), ('topckgen-base', u32(0x10000000)),
     ] + receiver_properties)]))
-    # The cameras' buses (bsd/dev/devonn_cam.c), untouched unless mp_cam_steps > 0 (I2C0, the flash's, always: the
+    # The cameras' buses (bsd/dev/devonn_cam.c), untouched unless mi_cam_steps > 0 (I2C0, the flash's, always: the
     # torch, bsd/dev/mtk_torch.c, uses it whatever the camera steps) (stock DT i2c@11ed2000/11ed3000/
     # 11db3000/11ed0000; gates clk-mt6855-peri.c: wrap1 0x11ed5000 I2C0 bit 0, I2C2 bit 2, I2C4 bit 3; wrap2 0x11db5000
     # I2C8 bit 3). I2C2: S5KJN1 0x56, DW9800V AF 0x0C, EEPROM 0x50. I2C4: HI1634Q 0x21, EEPROM 0x51. I2C8: GC02M1 0x37,
@@ -258,13 +258,13 @@ def devices(a, ph, phandle, gic_ph, ecid, flags):
             ('bus-id', u32(bus)), ('imp-cg-bit', u32(bit)),
             ('source-clock', u32(124800000)), ('clock-div', u32(1)),
             ('clock-frequency', u32(400000)),
-        ] + ([] if bus == 0 else [('enable-boot-arg', cstr('mp_cam_steps'))])))
+        ] + ([] if bus == 0 else [('enable-boot-arg', cstr('mi_cam_steps'))])))
     if flags.get('camera'):
         # --camera: libMobileGestalt's rear-facing-camera and still-camera are /arm-io/isp's camera-rear (any value);
-        # the camera itself is mapple-captured's.
+        # the camera itself is mios-captured's.
         out.append(node('isp', [ph(), ('camera-rear', u32(1))]))
         # The sensors' register tables (bsd/dev/devonn_cam.c), read from the stock imgsensor_isp6s.ko at build time:
-        # little-endian u16 {register, value} pairs at the file offsets of mapple/research/devonn-camera-sensors.md
+        # little-endian u16 {register, value} pairs at the file offsets of mios/research/devonn-camera-sensors.md
         # section 5 (the GitHub copies of two of them differ from the phone's). Without the module, no tables.
         ko = Path(__file__).resolve().parents[3] / 'stock/devonn-vendor/modules/imgsensor_isp6s.ko'
         if ko.is_file():
@@ -275,7 +275,7 @@ def devices(a, ph, phandle, gic_ph, ecid, flags):
     if os.environ.get('DEVONN_ADT_WLAN', '1') == '1':
         # CONNSYS Wi-Fi (bsd/dev/mt6631_wifi.c, MT6631WLAN.cpp): the MT6855's is the MT6781's family (CONNAC 1.x soc2_2,
         # legacy WMT, gen4m SOC2_1X1) behind other AP registers and PMICs; connsys = "mt6855" selects that variant.
-        # Nothing runs without mp_wifi_steps>0 (link commands) and mp_wlan=1 (en0); launchd starts wifid only with a
+        # Nothing runs without mi_wifi_steps>0 (link commands) and mi_wlan=1 (en0); launchd starts wifid only with a
         # node named "wlan". DEVONN_ADT_WLAN=0 leaves it out.
         out.append(node('wlan', [
             ph(),

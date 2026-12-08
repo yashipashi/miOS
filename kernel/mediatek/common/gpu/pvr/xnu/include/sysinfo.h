@@ -1,4 +1,4 @@
-/* mapple: system description for the XNU port (devonn, MT6855). Timeouts as in the stock (non-workqueue)
+/* mios: system description for the XNU port (devonn, MT6855). Timeouts as in the stock (non-workqueue)
  * MediaTek configuration. */
 #if !defined(SYSINFO_H)
 #define SYSINFO_H

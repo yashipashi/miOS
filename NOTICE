@@ -1,0 +1,11 @@
+miOS (iOS on Motorola)
+
+miOS is derived from Open Mapple (https://github.com/open-mapple), Copyright (c) 2026 the Open Mapple authors, and
+keeps its commit history and licences. It also includes:
+
+- Apple's XNU (xnu-8796.141.3), APSL 2.0: kernel/mediatek/common
+- metal2vulkan by steelbrain (https://github.com/steelbrain/metal2vulkan), GPL-3.0: mios/gpu/metal2vulkan
+- libhybris (Apache 2.0, BSD) and LLVM libunwind (Apache 2.0 with LLVM exception): mios/gpu/android-compat
+- the projects listed in vendor/mios/CREDITS
+
+Each directory's own LICENSE and NOTICE files govern its contents.

@@ -793,14 +793,14 @@ exception_triage(
 
 #if defined(ARM64_BOARD_CONFIG_MT6781) && defined(MACH_BSD) && defined(__arm64__)
 	/*
-	 * Boot-arg mp_uexc=N: print every user exception of pids <= N on the console (pc, lr, sp, fault address, ESR,
+	 * Boot-arg mi_uexc=N: print every user exception of pids <= N on the console (pc, lr, sp, fault address, ESR,
 	 * and the map entry holding pc and lr), so an early launchd or dyld crash can be located without any log daemon.
 	 */
 	{
 		static int uexc_max = -2;
 		if (uexc_max == -2) {
 			int v = -1;
-			uexc_max = PE_parse_boot_argn("mp_uexc", &v, sizeof(v)) ? v : -1;
+			uexc_max = PE_parse_boot_argn("mi_uexc", &v, sizeof(v)) ? v : -1;
 		}
 		int pid = proc_pid(get_bsdtask_info(task));
 		if (uexc_max >= 0 && pid <= uexc_max) {
@@ -882,11 +882,11 @@ exception_triage(
  * header (offset = pc - mh). Called from proc_prepareexit on the exiting
  * (crashing) thread.
  */
-void mapple_crash_log(const char *name, int pid, int sig, uint64_t code, uint64_t subcode);
-static void mapple_crash_strings(const char *name);
+void mios_crash_log(const char *name, int pid, int sig, uint64_t code, uint64_t subcode);
+static void mios_crash_strings(const char *name);
 
 void
-mapple_crash_log(const char *name, int pid, int sig, uint64_t code, uint64_t subcode)
+mios_crash_log(const char *name, int pid, int sig, uint64_t code, uint64_t subcode)
 {
 	thread_t thread = current_thread();
 	task_t task = current_task();
@@ -943,12 +943,12 @@ mapple_crash_log(const char *name, int pid, int sig, uint64_t code, uint64_t sub
 		vm_map_unlock_read(map);
 	}
 	if (sig == 6 || sig == 5) {
-		mapple_crash_strings(name);
+		mios_crash_strings(name);
 	}
 }
 
 /*
- * for a process named in boot-arg mp_crash_strings (comma separated,
+ * for a process named in boot-arg mi_crash_strings (comma separated,
  * default "backboardd,SpringBoard"; "-" = off) that dies with SIGABRT or
  * SIGTRAP (BSAssert / NSAssert style failures) print the printable text runs
  * (>= 24 characters, at least 2 spaces) found in its malloc heap as
@@ -956,7 +956,7 @@ mapple_crash_log(const char *name, int pid, int sig, uint64_t code, uint64_t sub
  * is among them: the abort message only carries the exception's type.
  */
 static void
-mapple_crash_strings(const char *name)
+mios_crash_strings(const char *name)
 {
 	static char names[128];
 	char *buf;
@@ -966,7 +966,7 @@ mapple_crash_strings(const char *name)
 	int lines = 0;
 	char last[96] = "";
 
-	if (!PE_parse_boot_argn_alias("mp_crash_strings", "sweetscan", names, sizeof(names))) {
+	if (!PE_parse_boot_argn_alias("mi_crash_strings", "sweetscan", names, sizeof(names))) {
 		strlcpy(names, "backboardd,SpringBoard", sizeof(names));
 	}
 	size_t n = strlen(name), found = 0;

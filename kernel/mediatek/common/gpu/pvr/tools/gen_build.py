@@ -49,7 +49,7 @@ if '# pvrsrvkm begin' in s:
     a = s.index('# pvrsrvkm begin'); b = s.index('# pvrsrvkm end\n') + len('# pvrsrvkm end\n')
     s = s[:a] + block + s[b:]
 else:
-    anchor = 'bsd/dev/mapple_sysctl.c'
+    anchor = 'bsd/dev/mios_sysctl.c'
     i = s.index(anchor); i = s.index('\n', i) + 1
     s = s[:i] + block + s[i:]
 open(files, 'w').write(s)

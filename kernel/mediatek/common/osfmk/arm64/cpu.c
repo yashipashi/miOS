@@ -965,9 +965,9 @@ cpu_start(int cpu)
 
 #if defined(MT6781)
 /* Bring-up observer: the self-SGI clears SIGPdisabled after IRQs unmask. */
-boolean_t mapple_cpu_signal_is_enabled(unsigned int cpu);
+boolean_t mios_cpu_signal_is_enabled(unsigned int cpu);
 boolean_t
-mapple_cpu_signal_is_enabled(unsigned int cpu)
+mios_cpu_signal_is_enabled(unsigned int cpu)
 {
 	if (cpu >= MAX_CPUS) {
 		return FALSE;

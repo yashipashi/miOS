@@ -955,12 +955,12 @@ ml_parse_cpu_topology(void)
 	const boolean_t cpumask_boot_arg_present = PE_parse_boot_argn("cpumask", &cpumask_boot_arg, sizeof(cpumask_boot_arg));
 
 #if defined(MT6781)
-	/* Opt in to SMP: cpus=N (N <= MAPPLE_SMP_MAX_CPUS; cores 6-7 are the A76s). */
+	/* Opt in to SMP: cpus=N (N <= MIOS_SMP_MAX_CPUS; cores 6-7 are the A76s). */
 	if (!cpus_boot_arg_present || cpu_boot_arg == 0) {
 		cpu_boot_arg = 1;
 	}
-	if (cpu_boot_arg > MAPPLE_SMP_MAX_CPUS) {
-		cpu_boot_arg = MAPPLE_SMP_MAX_CPUS;
+	if (cpu_boot_arg > MIOS_SMP_MAX_CPUS) {
+		cpu_boot_arg = MIOS_SMP_MAX_CPUS;
 	}
 #endif
 
@@ -2182,7 +2182,7 @@ ml_get_decrementer(void)
 
 #if defined(MT6781)
 /*
- * Open Mapple: arm_vm_init() calls this unconditionally; Apple's definition (it
+ * miOS: arm_vm_init() calls this unconditionally; Apple's definition (it
  * enters the PPL/monitor) ships only in the closed per-SoC library. There is
  * no monitor on MT6781.
  */

@@ -9706,11 +9706,11 @@ renameat(__unused proc_t p, struct renameat_args *uap, __unused int32_t *retval)
 }
 
 #if defined(ARM64_BOARD_CONFIG_MT6781)
-/* Mapple USB link "push" (bsd/dev/usb_link.c): rename a file it wrote, as the kernel (replaces the target). */
-int mapple_kern_rename(const char *from, const char *to);
+/* MiOS USB link "push" (bsd/dev/usb_link.c): rename a file it wrote, as the kernel (replaces the target). */
+int mios_kern_rename(const char *from, const char *to);
 
 int
-mapple_kern_rename(const char *from, const char *to)
+mios_kern_rename(const char *from, const char *to)
 {
 	return renameat_internal(vfs_context_kernel(), AT_FDCWD, CAST_USER_ADDR_T(from), AT_FDCWD,
 	           CAST_USER_ADDR_T(to), UIO_SYSSPACE, 0);
@@ -14593,11 +14593,11 @@ fs_snapshot(__unused proc_t p, struct fs_snapshot_args *uap,
 }
 
 #if defined(ARM64_BOARD_CONFIG_MT6781)
-/* Mapple USB link "push": create a directory as the kernel (EEXIST if it is there). */
-int mapple_kern_mkdir(const char *path, int mode);
+/* MiOS USB link "push": create a directory as the kernel (EEXIST if it is there). */
+int mios_kern_mkdir(const char *path, int mode);
 
 int
-mapple_kern_mkdir(const char *path, int mode)
+mios_kern_mkdir(const char *path, int mode)
 {
 	struct vnode_attr va;
 	VATTR_INIT(&va);

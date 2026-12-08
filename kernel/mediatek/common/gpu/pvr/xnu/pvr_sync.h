@@ -1,5 +1,5 @@
 /*
- * mapple: XNU version of services/server/env/linux/pvr_sync.h (the native-fence interface the services server
+ * mios: XNU version of services/server/env/linux/pvr_sync.h (the native-fence interface the services server
  * calls). Same functions; the Linux `struct device` becomes an opaque pointer. Implemented in pvr_xnu_sync.c.
  */
 #ifndef _PVR_SYNC_H

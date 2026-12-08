@@ -12,11 +12,11 @@
  * live in the same PMIC, so writePMIC() only accepts the interrupt enable
  * SET/CLR and status registers of the PMIC interrupt groups (writeAllowed(),
  * table in MT6358PMIC.h), and writeRegulator() only the GPU rails' enable
- * and VOSEL fields under a voltage ceiling (MappleGPU.cpp), and the power off
+ * and VOSEL fields under a voltage ceiling (MiOSGPU.cpp), and the power off
  * only MT6358PowerOff.h's writes; everything else is refused and logged.
  *
  * The PMIC is a device-tree child (/arm-io/pwrap/pmic): published as a
- * MappleDTNub, matched by MT6358PMIC. C entry point mtk_pwrap_read() for the
+ * MiOSDTNub, matched by MT6358PMIC. C entry point mtk_pwrap_read() for the
  * USB link's "pmic" command (reads only).
  */
 #include <pexpert/arm64/board_config.h>
@@ -60,13 +60,13 @@ extern "C" {
 OSDefineMetaClassAndStructors(MTKPwrap, IOService);
 
 extern "C" void mt6631_wifi_reserve(void);
-extern "C" int mapple_rtc_read(uint64_t *secs);        /* MT6631WiFi.cpp: CONNSYS memory, before the scanout fragments it */
+extern "C" int mios_rtc_read(uint64_t *secs);        /* MT6631WiFi.cpp: CONNSYS memory, before the scanout fragments it */
 extern "C" void mt6781_cpufreq_start(void);       /* osfmk/arm64/mt6781_cpufreq.c: CPU DVFS needs the PMIC */
 extern "C" void mtk_audio_start(void);            /* bsd/dev/mtk_audio.c: the codec and the motor are on the PMIC */
-extern "C" void mtk_scp_start(void);              /* bsd/dev/mtk_scp.c: the sensor hub (mp_sensor_steps) */
+extern "C" void mtk_scp_start(void);              /* bsd/dev/mtk_scp.c: the sensor hub (mi_sensor_steps) */
 extern "C" void mtk_cam_start(void);              /* bsd/dev/mtk_cam.c */
 
-static MTKPwrap *gMapplePwrap;
+static MTKPwrap *gMiOSPwrap;
 
 bool
 MTKPwrap::start(IOService *provider)
@@ -108,7 +108,7 @@ MTKPwrap::start(IOService *provider)
 	    top, topint, con, mask, sta, raw, ret);
 
 	mt6631_wifi_reserve();
-	gMapplePwrap = this;
+	gMiOSPwrap = this;
 	mt6781_cpufreq_start();
 	mtk_audio_start();
 	mtk_scp_start();
@@ -116,16 +116,16 @@ MTKPwrap::start(IOService *provider)
 	registerService();
 	{
 		/* the PMIC's RTC (kept by Android / LK, UTC): the calendar at boot (IOKitInitializeTime waits up to
-		 * 30 s for IORTC, then reads PEGetUTCTimeOfDay -> MapplePlatformExpert -> mapple_rtc_read) */
+		 * 30 s for IORTC, then reads PEGetUTCTimeOfDay -> MiOSPlatformExpert -> mios_rtc_read) */
 		uint64_t now = 0;
-		if (mapple_rtc_read(&now) == 0) {
+		if (mios_rtc_read(&now) == 0) {
 			IOLog("RTC: %llu s since 1970 (UTC)\n", now);
 			publishResource("IORTC");
 		} else {
 			IOLog("RTC: not readable, calendar stays at 1970\n");
 		}
 	}
-	MappleDTNub::publishChildren(this, provider);
+	MiOSDTNub::publishChildren(this, provider);
 	return true;
 }
 
@@ -172,8 +172,8 @@ MTKPwrap::readPMIC(uint32_t addr, uint32_t *value)
 bool
 MTKPwrap::writeAllowed(uint32_t addr)
 {
-	for (unsigned int g = 0; g < kMapplePMICGroupCount; g++) {
-		const MT6358PMICGroupRegs *r = &gMapplePMICGroups[g];
+	for (unsigned int g = 0; g < kMiOSPMICGroupCount; g++) {
+		const MT6358PMICGroupRegs *r = &gMiOSPMICGroups[g];
 		for (unsigned int n = 0; r->con0 != 0 && n < r->nregs; n++) {
 			uint32_t con = r->con0 + 6 * n;
 			if (addr == con + 2 || addr == con + 4 || addr == (uint32_t)(r->sta0 + 2 * n)) {
@@ -210,7 +210,7 @@ MTKPwrap::writePMIC(uint32_t addr, uint32_t value)
  */
 static const struct {
 	uint16_t addr, mask, max;
-} gMappleRegulatorRegs[] = {
+} gMiOSRegulatorRegs[] = {
 	{ 0x1508, 0x0001, 0x01 },       /* BUCK_VGPU_CON0: RG_BUCK_VGPU_EN */
 	{ 0x1526, 0x007f, 0x40 },       /* BUCK_VGPU_ELR0: RG_BUCK_VGPU_VOSEL, <= 0.9 V */
 	{ 0x1bc8, 0x0001, 0x01 },       /* LDO_VSRAM_GPU_CON0: RG_LDO_VSRAM_GPU_EN */
@@ -236,14 +236,14 @@ IOReturn
 MTKPwrap::writeRegulator(uint32_t addr, uint32_t mask, uint32_t value)
 {
 	unsigned int i;
-	for (i = 0; i < sizeof(gMappleRegulatorRegs) / sizeof(gMappleRegulatorRegs[0]); i++) {
-		if (gMappleRegulatorRegs[i].addr == addr) {
+	for (i = 0; i < sizeof(gMiOSRegulatorRegs) / sizeof(gMiOSRegulatorRegs[0]); i++) {
+		if (gMiOSRegulatorRegs[i].addr == addr) {
 			break;
 		}
 	}
-	if (i == sizeof(gMappleRegulatorRegs) / sizeof(gMappleRegulatorRegs[0]) || mask == 0 ||
-	    (mask & ~gMappleRegulatorRegs[i].mask) || (value & ~mask) ||
-	    value / (mask & -mask) > gMappleRegulatorRegs[i].max) {
+	if (i == sizeof(gMiOSRegulatorRegs) / sizeof(gMiOSRegulatorRegs[0]) || mask == 0 ||
+	    (mask & ~gMiOSRegulatorRegs[i].mask) || (value & ~mask) ||
+	    value / (mask & -mask) > gMiOSRegulatorRegs[i].max) {
 		IOLog("PWRAP: refused regulator write 0x%04x mask 0x%x <- 0x%x\n", addr, mask, value);
 		return kIOReturnNotPermitted;
 	}
@@ -276,7 +276,7 @@ MTKPwrap::writeRegulator(uint32_t addr, uint32_t mask, uint32_t value)
 /* bsd/dev/mt6358_gauge.c: MT6358 registers.h */
 static const struct {
 	uint16_t addr, mask, status;    /* status: read-only bits, written as 0 */
-} gMappleGaugeRegs[] = {
+} gMiOSGaugeRegs[] = {
 	{ 0x0d0a, 0x0009, 0x8000 },     /* FGADC_CON1: bit 0 latch the counter and current, bit 3 release; 15 latched */
 	{ 0x1108, 0x0009, 0x0000 },     /* AUXADC_RQST0: bit 0 one BATADC conversion, bit 3 one BAT_TEMP */
 };
@@ -285,12 +285,12 @@ IOReturn
 MTKPwrap::writeGauge(uint32_t addr, uint32_t mask, uint32_t value)
 {
 	unsigned int i;
-	for (i = 0; i < sizeof(gMappleGaugeRegs) / sizeof(gMappleGaugeRegs[0]); i++) {
-		if (gMappleGaugeRegs[i].addr == addr) {
+	for (i = 0; i < sizeof(gMiOSGaugeRegs) / sizeof(gMiOSGaugeRegs[0]); i++) {
+		if (gMiOSGaugeRegs[i].addr == addr) {
 			break;
 		}
 	}
-	if (i == sizeof(gMappleGaugeRegs) / sizeof(gMappleGaugeRegs[0]) || (mask & ~gMappleGaugeRegs[i].mask) || (value & ~mask)) {
+	if (i == sizeof(gMiOSGaugeRegs) / sizeof(gMiOSGaugeRegs[0]) || (mask & ~gMiOSGaugeRegs[i].mask) || (value & ~mask)) {
 		IOLog("PWRAP: refused gauge write 0x%04x mask 0x%x <- 0x%x\n", addr, mask, value);
 		return kIOReturnNotPermitted;
 	}
@@ -305,7 +305,7 @@ MTKPwrap::writeGauge(uint32_t addr, uint32_t mask, uint32_t value)
 		wr32(PWRAP_WACS2_VLDCLR, 1);
 	}
 	if (waitFSM(WACS_FSM_IDLE)) {
-		wr32(PWRAP_WACS2_CMD, 0x80000000u | ((addr >> 1) << 16) | (((old & ~(mask | gMappleGaugeRegs[i].status)) | value) & 0xffff));
+		wr32(PWRAP_WACS2_CMD, 0x80000000u | ((addr >> 1) << 16) | (((old & ~(mask | gMiOSGaugeRegs[i].status)) | value) & 0xffff));
 		ret = waitFSM(WACS_FSM_IDLE) ? kIOReturnSuccess : kIOReturnTimeout;
 	}
 	IOLockUnlock(fLock);
@@ -320,7 +320,7 @@ MTKPwrap::writeGauge(uint32_t addr, uint32_t mask, uint32_t value)
  */
 static const struct {
 	uint16_t addr, mask, min, max;
-} gMappleAudioRegs[] = {
+} gMiOSAudioRegs[] = {
 	{ 0x0030, 0x0ff0, 0, 0xffff },  /* SMT_CON1: AUD pad Schmitt triggers */
 	{ 0x003c, 0xffff, 0x8888, 0x8888 }, /* DRV_CON3: AUD MISO pads' drive, Android's 4 mA only */
 	{ 0x0088, 0x0f00, 0, 0xffff },  /* GPIO_DIR0: AUD MOSI pads */
@@ -376,16 +376,16 @@ IOReturn
 MTKPwrap::writeAudio(uint32_t addr, uint32_t mask, uint32_t value)
 {
 	unsigned int i;
-	for (i = 0; i < sizeof(gMappleAudioRegs) / sizeof(gMappleAudioRegs[0]); i++) {
-		if (gMappleAudioRegs[i].addr == addr && mask != 0 && !(mask & ~gMappleAudioRegs[i].mask)) {
+	for (i = 0; i < sizeof(gMiOSAudioRegs) / sizeof(gMiOSAudioRegs[0]); i++) {
+		if (gMiOSAudioRegs[i].addr == addr && mask != 0 && !(mask & ~gMiOSAudioRegs[i].mask)) {
 			break;
 		}
 	}
-	bool ranged = i < sizeof(gMappleAudioRegs) / sizeof(gMappleAudioRegs[0]) &&
-	    (gMappleAudioRegs[i].min != 0 || gMappleAudioRegs[i].max != 0xffff);
-	if (i == sizeof(gMappleAudioRegs) / sizeof(gMappleAudioRegs[0]) || (value & ~mask) ||
-	    (ranged && (mask != gMappleAudioRegs[i].mask || value / (mask & -mask) < gMappleAudioRegs[i].min ||
-	    value / (mask & -mask) > gMappleAudioRegs[i].max))) {
+	bool ranged = i < sizeof(gMiOSAudioRegs) / sizeof(gMiOSAudioRegs[0]) &&
+	    (gMiOSAudioRegs[i].min != 0 || gMiOSAudioRegs[i].max != 0xffff);
+	if (i == sizeof(gMiOSAudioRegs) / sizeof(gMiOSAudioRegs[0]) || (value & ~mask) ||
+	    (ranged && (mask != gMiOSAudioRegs[i].mask || value / (mask & -mask) < gMiOSAudioRegs[i].min ||
+	    value / (mask & -mask) > gMiOSAudioRegs[i].max))) {
 		IOLog("PWRAP: refused audio write 0x%04x mask 0x%x <- 0x%x\n", addr, mask, value);
 		return kIOReturnNotPermitted;
 	}
@@ -417,23 +417,23 @@ MTKPwrap::writeAudio(uint32_t addr, uint32_t mask, uint32_t value)
 MTKPwrap *
 MTKPwrap::wait(void)
 {
-	for (int i = 0; i < 100 && gMapplePwrap == NULL; i++) {
+	for (int i = 0; i < 100 && gMiOSPwrap == NULL; i++) {
 		IOSleep(50);
 	}
-	return gMapplePwrap;
+	return gMiOSPwrap;
 }
 
 /* Device-tree children of the PMIC bus. */
-OSDefineMetaClassAndStructors(MappleDTNub, IOService);
+OSDefineMetaClassAndStructors(MiOSDTNub, IOService);
 
 bool
-MappleDTNub::compareName(OSString *name, OSString **matched) const
+MiOSDTNub::compareName(OSString *name, OSString **matched) const
 {
 	return IODTCompareNubName(this, name, matched);
 }
 
 void
-MappleDTNub::publishChildren(IOService *parent, IORegistryEntry *dtEntry)
+MiOSDTNub::publishChildren(IOService *parent, IORegistryEntry *dtEntry)
 {
 	OSIterator *iter = dtEntry->getChildIterator(gIODTPlane);
 	if (iter == NULL) {
@@ -447,7 +447,7 @@ MappleDTNub::publishChildren(IOService *parent, IORegistryEntry *dtEntry)
 	iter->release();
 	for (unsigned int i = 0; children && i < children->getCount(); i++) {
 		child = (IORegistryEntry *)children->getObject(i);
-		MappleDTNub *nub = new MappleDTNub;
+		MiOSDTNub *nub = new MiOSDTNub;
 		if (nub == NULL) {
 			continue;
 		}
@@ -465,48 +465,48 @@ MappleDTNub::publishChildren(IOService *parent, IORegistryEntry *dtEntry)
 extern "C" int
 mtk_pwrap_write_regulator(uint32_t addr, uint32_t mask, uint32_t value)
 {
-	if (gMapplePwrap == NULL) {
+	if (gMiOSPwrap == NULL) {
 		return -1;
 	}
-	return gMapplePwrap->writeRegulator(addr, mask, value) == kIOReturnSuccess ? 0 : -2;
+	return gMiOSPwrap->writeRegulator(addr, mask, value) == kIOReturnSuccess ? 0 : -2;
 }
 
 extern "C" int
 mtk_pwrap_write_gauge(uint32_t addr, uint32_t mask, uint32_t value)
 {
-	if (gMapplePwrap == NULL) {
+	if (gMiOSPwrap == NULL) {
 		return -1;
 	}
-	return gMapplePwrap->writeGauge(addr, mask, value) == kIOReturnSuccess ? 0 : -2;
+	return gMiOSPwrap->writeGauge(addr, mask, value) == kIOReturnSuccess ? 0 : -2;
 }
 
 /* bsd/dev/mtk_audio.c: the codec's and the motor's whitelisted fields (writeAudio). */
 extern "C" int
 mtk_pwrap_write_audio(uint32_t addr, uint32_t mask, uint32_t value)
 {
-	if (gMapplePwrap == NULL) {
+	if (gMiOSPwrap == NULL) {
 		return -1;
 	}
-	return gMapplePwrap->writeAudio(addr, mask, value) == kIOReturnSuccess ? 0 : -2;
+	return gMiOSPwrap->writeAudio(addr, mask, value) == kIOReturnSuccess ? 0 : -2;
 }
 
 extern "C" int
 mtk_pwrap_read(uint32_t addr, uint32_t *value)
 {
-	if (gMapplePwrap == NULL) {
+	if (gMiOSPwrap == NULL) {
 		return -1;
 	}
-	return gMapplePwrap->readPMIC(addr, value) == kIOReturnSuccess ? 0 : -2;
+	return gMiOSPwrap->readPMIC(addr, value) == kIOReturnSuccess ? 0 : -2;
 }
 
 /*
- * Power off (MapplePlatformExpert::haltRestart, late in shutdown; other CPUs may still run). Interrupts off and fLock
+ * Power off (MiOSPlatformExpert::haltRestart, late in shutdown; other CPUs may still run). Interrupts off and fLock
  * taken and never given back, so the WACS2 is polled without waiting on anyone, and no other PMIC access follows.
  */
 int
 MTKPwrap::poRead(uint32_t addr, uint32_t *value)
 {
-	MTKPwrap *p = gMapplePwrap;
+	MTKPwrap *p = gMiOSPwrap;
 
 	if (WACS_FSM(p->rd32(PWRAP_WACS2_RDATA)) == WACS_FSM_WFVLDCLR) {
 		p->wr32(PWRAP_WACS2_VLDCLR, 1);
@@ -526,7 +526,7 @@ MTKPwrap::poRead(uint32_t addr, uint32_t *value)
 int
 MTKPwrap::poWrite(uint32_t addr, uint32_t value)
 {
-	MTKPwrap *p = gMapplePwrap;
+	MTKPwrap *p = gMiOSPwrap;
 
 	if (WACS_FSM(p->rd32(PWRAP_WACS2_RDATA)) == WACS_FSM_WFVLDCLR) {
 		p->wr32(PWRAP_WACS2_VLDCLR, 1);
@@ -576,11 +576,11 @@ MTKPwrap::powerOff(void)
 extern "C" void
 mtk_pmic_poweroff(void)
 {
-	if (gMapplePwrap == NULL) {
+	if (gMiOSPwrap == NULL) {
 		printf("platform: power off: PMIC wrapper not started\n");
 		return;
 	}
-	gMapplePwrap->powerOff();
+	gMiOSPwrap->powerOff();
 }
 
 /*
@@ -595,7 +595,7 @@ mtk_pmic_poweroff(void)
 static int
 rtc_read_register(uint32_t addr, uint32_t *field)
 {
-	if (gMapplePwrap) {
+	if (gMiOSPwrap) {
 		return mtk_pwrap_read(addr, field);
 	}
 	if (!mtk_spmi_ready()) {
@@ -619,7 +619,7 @@ days_from_civil(int64_t y, uint32_t m, uint32_t d)
 }
 
 extern "C" int
-mapple_rtc_read(uint64_t *secs)
+mios_rtc_read(uint64_t *secs)
 {
 	static const uint32_t off[6] = { 0, 2, 4, 6, 10, 12 };   /* sec min hour day month year */
 	static const uint32_t mask[6] = { 0x3f, 0x3f, 0x1f, 0x1f, 0x0f, 0x7f };

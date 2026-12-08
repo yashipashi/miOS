@@ -2,7 +2,7 @@
 # One unattended test boot: film the phone, write a test image with devonn-fastboot.sh (the only writer), boot it once
 # with `fastboot continue`, and wait for the phone to come back to the bootloader's START screen by itself.
 # Needs the Motorola UTAG bootmode=fastboot (`fastboot oem config bootmode fastboot`; undo with `... bootmode ""`):
-# then every reset lands on START, and the kernel's mp_panicfb=N resets N seconds after a panic. (Writing boot mode 3
+# then every reset lands on START, and the kernel's mi_panicfb=N resets N seconds after a panic. (Writing boot mode 3
 # to the watchdog's NONRST2, Android's "reboot bootloader", was tried on 23 Nov 2026: this LK ignores it.)
 #
 #   devonn-cycle.sh OUT/boot.img OUT/boot.json

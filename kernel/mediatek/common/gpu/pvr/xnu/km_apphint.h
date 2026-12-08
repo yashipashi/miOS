@@ -1,6 +1,6 @@
 /*************************************************************************/ /*!
 @File           km_apphint.h
-   mapple: copied unchanged from services/server/env/linux (OS-neutral declarations).
+   mios: copied unchanged from services/server/env/linux (OS-neutral declarations).
 @Title          Apphint internal header
 @Copyright      Copyright (c) Imagination Technologies Ltd. All Rights Reserved
 @Description    Linux kernel AppHint control

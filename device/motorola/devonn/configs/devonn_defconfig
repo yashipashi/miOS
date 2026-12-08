@@ -1,4 +1,4 @@
-# Open Mapple defconfig for the moto g power 5G - 2023 (devonn, MediaTek MT6855): the common kernel's configuration, the
+# miOS defconfig for the moto g power 5G - 2023 (devonn, MediaTek MT6855): the common kernel's configuration, the
 # MT6781 layer the MT6855 kernel is built from for now (device.conf soc_kernel), and this phone's own.
 #include common_defconfig
 #include mt6781.config

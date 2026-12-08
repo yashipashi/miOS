@@ -390,7 +390,7 @@ PE_slide_devicetree(vm_offset_t slide)
 	SecureDTInit(PE_state.deviceTreeHead, PE_state.deviceTreeSize);
 }
 
-extern void PE_mapple_dt_args_init(void);
+extern void PE_mios_dt_args_init(void);
 
 void
 PE_init_platform(boolean_t vm_initialized, void *args)
@@ -425,7 +425,7 @@ PE_init_platform(boolean_t vm_initialized, void *args)
 		 * can be used..
 		 */
 		SecureDTInit(PE_state.deviceTreeHead, PE_state.deviceTreeSize);
-		PE_mapple_dt_args_init();       /* pexpert/gen/bootargs.c: the ADT's default boot-args */
+		PE_mios_dt_args_init();       /* pexpert/gen/bootargs.c: the ADT's default boot-args */
 		pe_identify_machine(boot_args_ptr);
 	} else {
 		pe_arm_init_interrupts(args);

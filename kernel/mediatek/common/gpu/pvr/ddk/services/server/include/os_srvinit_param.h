@@ -44,7 +44,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #ifndef OS_SRVINIT_PARAM_H
 #define OS_SRVINIT_PARAM_H
 
-#if (defined(__linux__) || defined(PVR_XNU) /* mapple: AppHints as on Linux */) && defined(__KERNEL__)
+#if (defined(__linux__) || defined(PVR_XNU) /* mios: AppHints as on Linux */) && defined(__KERNEL__)
 #include "km_apphint.h"
 #include "km_apphint_defs.h"
 

@@ -9137,11 +9137,11 @@ kdp_task_is_locked(task_t task)
 }
 
 /*
- * Open Mapple: memory a driver holds for a task (GPU buffers, IOSurfaces), counted in its graphics and physical
+ * miOS: memory a driver holds for a task (GPU buffers, IOSurfaces), counted in its graphics and physical
  * footprint as Apple's graphics-tagged memory is, so memorystatus sees who uses it. bytes < 0 gives it back.
  */
 void
-mapple_task_graphics_footprint(task_t task, int64_t bytes)
+mios_task_graphics_footprint(task_t task, int64_t bytes)
 {
 	if (task == TASK_NULL || task->ledger == LEDGER_NULL || bytes == 0) {
 		return;
@@ -9155,10 +9155,10 @@ mapple_task_graphics_footprint(task_t task, int64_t bytes)
 	}
 }
 
-/* Open Mapple: the main executable's Mach-O header (bsd/vm/vm_unix.c code patches). */
-mach_vm_address_t mapple_task_main_header(task_t task);
+/* miOS: the main executable's Mach-O header (bsd/vm/vm_unix.c code patches). */
+mach_vm_address_t mios_task_main_header(task_t task);
 mach_vm_address_t
-mapple_task_main_header(task_t task)
+mios_task_main_header(task_t task)
 {
 	return task ? task->mach_header_vm_address : 0;
 }

@@ -44,8 +44,8 @@ MT6358PMIC::start(IOService *provider)
 	}
 
 	/* Everything off and acknowledged; log what LK had left on. */
-	for (unsigned int g = 0; g < kMapplePMICGroupCount; g++) {
-		const MT6358PMICGroupRegs *r = &gMapplePMICGroups[g];
+	for (unsigned int g = 0; g < kMiOSPMICGroupCount; g++) {
+		const MT6358PMICGroupRegs *r = &gMiOSPMICGroups[g];
 		for (unsigned int n = 0; r->con0 != 0 && n < r->nregs; n++) {
 			uint32_t con = 0, sta = 0;
 			read(r->con0 + 6 * n, &con);
@@ -66,7 +66,7 @@ MT6358PMIC::start(IOService *provider)
 	fInterrupt->enable();
 	IOLog("PMIC: MT6366 hwcid 0x%04x, all PMIC interrupts off, line on\n", id);
 	registerService();
-	MappleDTNub::publishChildren(this, provider);
+	MiOSDTNub::publishChildren(this, provider);
 	return true;
 }
 
@@ -87,11 +87,11 @@ MT6358PMIC::free(void)
 IOReturn
 MT6358PMIC::registerGroupInterrupt(uint32_t group, uint32_t index, uint32_t bits, OSObject *target, Handler handler)
 {
-	if (group >= kMapplePMICGroupCount || gMapplePMICGroups[group].con0 == 0 ||
-	    index >= gMapplePMICGroups[group].nregs || bits > 0xffff || handler == NULL) {
+	if (group >= kMiOSPMICGroupCount || gMiOSPMICGroups[group].con0 == 0 ||
+	    index >= gMiOSPMICGroups[group].nregs || bits > 0xffff || handler == NULL) {
 		return kIOReturnBadArgument;
 	}
-	const MT6358PMICGroupRegs *r = &gMapplePMICGroups[group];
+	const MT6358PMICGroupRegs *r = &gMiOSPMICGroups[group];
 	IOReturn ret = fWorkLoop->runActionBlock(^IOReturn {
 		fTarget[group] = target;
 		fHandler[group] = handler;
@@ -122,8 +122,8 @@ MT6358PMIC::service(void)
 		if (read(MT6358_PMIC_TOP_INT_STATUS0, &top) != kIOReturnSuccess || (top & 0x1ff) == 0) {
 			return;
 		}
-		for (unsigned int g = 0; g < kMapplePMICGroupCount; g++) {
-			const MT6358PMICGroupRegs *r = &gMapplePMICGroups[g];
+		for (unsigned int g = 0; g < kMiOSPMICGroupCount; g++) {
+			const MT6358PMICGroupRegs *r = &gMiOSPMICGroups[g];
 			if (!(top & (1u << g)) || r->con0 == 0) {
 				continue;
 			}

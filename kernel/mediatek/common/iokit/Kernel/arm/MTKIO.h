@@ -7,7 +7,7 @@
  * MTKI2C   (/arm-io/i2c0, /arm-io/i2c3, "mediatek,mt6781-i2c"): MediaTek
  *           I2C v2 controller in FIFO mode (8 bytes per direction and
  *           transfer), interrupt driven; publishes its device-tree children
- *           as MappleDTNub nubs (property "i2c-address"). "bus-id" = the SoC's
+ *           as MiOSDTNub nubs (property "i2c-address"). "bus-id" = the SoC's
  *           I2C number; optional reg 1 + "imp-cg-bit" = its IMP_IIC_WRAP
  *           clock gate, opened at start if closed.
  */
@@ -20,7 +20,7 @@
 #include <IOKit/IOCommandGate.h>
 #include <IOKit/IOInterruptEventSource.h>
 
-#include "MT6358PMIC.h"   /* MappleDTNub */
+#include "MT6358PMIC.h"   /* MiOSDTNub */
 
 class MTKGPIO : public IOService {
 	OSDeclareDefaultStructors(MTKGPIO);

@@ -1,4 +1,4 @@
-/* mapple: kernel-only <inttypes.h> for the DDK translation units (LP64 format macros). */
+/* mios: kernel-only <inttypes.h> for the DDK translation units (LP64 format macros). */
 #ifndef PVR_XNU_INTTYPES_H
 #define PVR_XNU_INTTYPES_H
 #include <stdint.h>

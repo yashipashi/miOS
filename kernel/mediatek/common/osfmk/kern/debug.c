@@ -1462,9 +1462,9 @@ debugger_collect_diagnostics(unsigned int exception, unsigned int code, unsigned
 	paniclog_append_noflush("\nPlease go to https://panic.apple.com to report this panic\n");
 #if defined(ARM64_BOARD_CONFIG_MT6781)
 	{
-		/* iokit/Kernel/arm/MapplePlatformExpert.cpp: with mp_panicfb=N, fastboot after N seconds; else returns */
-		extern void mapple_panic_fastboot(void);
-		mapple_panic_fastboot();
+		/* iokit/Kernel/arm/MiOSPlatformExpert.cpp: with mi_panicfb=N, fastboot after N seconds; else returns */
+		extern void mios_panic_fastboot(void);
+		mios_panic_fastboot();
 	}
 #endif
 	panic_spin_forever();

@@ -95,7 +95,7 @@
 
 #define JE_TIMEOUT_MS           500
 
-struct mapple_jpgenc {
+struct mios_jpgenc {
 	IOMemoryMap *topck, *infra, *spm, *gcon, *larb, *jpg;
 	IOBufferMemoryDescriptor *src, *dst;
 	uint64_t srcPA, dstPA;
@@ -150,7 +150,7 @@ contiguous(size_t size, uint64_t *pa)
 
 /* VEN power domain, clocks, larb7 ports: once (the block stays on; it draws nothing while idle and clock-gated). */
 static bool
-powerOn(struct mapple_jpgenc *j)
+powerOn(struct mios_jpgenc *j)
 {
 	if (j->powered) {
 		return true;
@@ -216,10 +216,10 @@ powerOn(struct mapple_jpgenc *j)
 	return true;
 }
 
-struct mapple_jpgenc *
-mapple_jpgenc_create(size_t maxPixels)
+struct mios_jpgenc *
+mios_jpgenc_create(size_t maxPixels)
 {
-	struct mapple_jpgenc *j = (struct mapple_jpgenc *)IOMallocZero(sizeof(*j));
+	struct mios_jpgenc *j = (struct mios_jpgenc *)IOMallocZero(sizeof(*j));
 	if (j == NULL) {
 		return NULL;
 	}
@@ -236,14 +236,14 @@ mapple_jpgenc_create(size_t maxPixels)
 	if (j->topck == NULL || j->infra == NULL || j->spm == NULL || j->gcon == NULL || j->larb == NULL || j->jpg == NULL ||
 	    j->src == NULL || j->dst == NULL || !powerOn(j)) {
 		IOLog("JPEG: hardware encoder unavailable\n");
-		mapple_jpgenc_destroy(j);
+		mios_jpgenc_destroy(j);
 		return NULL;
 	}
 	return j;
 }
 
 void
-mapple_jpgenc_destroy(struct mapple_jpgenc *j)
+mios_jpgenc_destroy(struct mios_jpgenc *j)
 {
 	if (j == NULL) {
 		return;
@@ -256,7 +256,7 @@ mapple_jpgenc_destroy(struct mapple_jpgenc *j)
 	OSSafeReleaseNULL(j->jpg);
 	OSSafeReleaseNULL(j->src);
 	OSSafeReleaseNULL(j->dst);
-	IOFreeType(j, struct mapple_jpgenc);
+	IOFreeType(j, struct mios_jpgenc);
 }
 
 static uint32_t
@@ -268,12 +268,12 @@ qualityIndex(uint32_t q)
 }
 
 IOReturn
-mapple_jpgenc_encode(struct mapple_jpgenc *j, const struct mapple_jpgenc_image *img, uint32_t quality, void *out,
+mios_jpgenc_encode(struct mios_jpgenc *j, const struct mios_jpgenc_image *img, uint32_t quality, void *out,
     size_t outCap, size_t *outLen, uint32_t *cyclesOut)
 {
 	*outLen = 0;
-	bool yuyv = img->format == kMappleJpegYUYV;
-	if (img->format != kMappleJpegNV12 && img->format != kMappleJpegNV21 && !yuyv) {
+	bool yuyv = img->format == kMiOSJpegYUYV;
+	if (img->format != kMiOSJpegNV12 && img->format != kMiOSJpegNV21 && !yuyv) {
 		return kIOReturnUnsupported;
 	}
 	uint32_t w = img->width, h = img->height;
@@ -323,7 +323,7 @@ mapple_jpgenc_encode(struct mapple_jpgenc *j, const struct mapple_jpgenc_image *
 	wr(j->jpg, JE_CODEC_SEL, 0);
 	wr(j->jpg, JE_INT_STS, 0);
 	wr(j->jpg, JE_IMG_SIZE, (w << 16) | h);
-	uint32_t fmt = yuyv ? 0 : img->format == kMappleJpegNV12 ? 2 : 3;
+	uint32_t fmt = yuyv ? 0 : img->format == kMiOSJpegNV12 ? 2 : 3;
 	wr(j->jpg, JE_CTRL, fmt << JE_CTRL_FMT_SHIFT);
 	wr(j->jpg, JE_BLK_NUM, yuyv ? (padW / 16) * (padH / 8) * 4 - 1 : (padW / 16) * (padH / 16) * 6 - 1);
 	wr(j->jpg, JE_IMG_STRIDE, stride);
@@ -372,7 +372,7 @@ mapple_jpgenc_encode(struct mapple_jpgenc *j, const struct mapple_jpgenc_image *
 }
 
 void
-mapple_jpgenc_stats(struct mapple_jpgenc *j, uint64_t *encodes, uint64_t *failures, uint64_t *bytes, uint64_t *cycles)
+mios_jpgenc_stats(struct mios_jpgenc *j, uint64_t *encodes, uint64_t *failures, uint64_t *bytes, uint64_t *cycles)
 {
 	*encodes = j->encodes;
 	*failures = j->failures;

@@ -695,9 +695,9 @@ bsd_init(void)
 	/* AMFI's MAC policy is built in on MT6781 (bsd/kern/amfi_stub.c). */
 	extern void amfi_stub_policy_register(void);
 	amfi_stub_policy_register();
-	/* the audio plug-in's /dev nodes (bsd/dev/mapple_audio.c) */
-	extern void mapple_audio_init(void);
-	mapple_audio_init();
+	/* the audio plug-in's /dev nodes (bsd/dev/mios_audio.c) */
+	extern void mios_audio_init(void);
+	mios_audio_init();
 #endif
 
 #if HFS_STAGED
@@ -901,7 +901,7 @@ bsd_init(void)
 #endif
 		printf("cannot mount root, errno = %d\n", err);
 #if defined(ARM64_BOARD_CONFIG_MT6781)
-		/* A bring-up phone has no other root to wait for: panic, so mp_panicfb can restart it into fastboot. */
+		/* A bring-up phone has no other root to wait for: panic, so mi_panicfb can restart it into fastboot. */
 		static int mount_tries;
 		if (++mount_tries >= 5) {
 			panic("bsd_init: cannot mount root (%s), errno %d after %d tries", rootdevice[0] ? rootdevice : "?",

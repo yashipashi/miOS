@@ -24,7 +24,7 @@
 #include <libkern/c++/OSDictionary.h>
 
 #include "MTKJPEG.h"
-#include "MappleSurface.h"
+#include "MiOSSurface.h"
 
 #define FOURCC(a, b, c, d)      (((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | ((uint32_t)(c) << 8) | (uint32_t)(d))
 #define PF_YUVF                 FOURCC('y', 'u', 'v', 'f')
@@ -34,26 +34,26 @@
 #define JPEG_MAX_PIXELS         (4096u * 4096u)
 #define JPEG_GPU_WAIT_MS        1000
 
-struct mapple_jpeg_request {              /* selectors 1/3, 0x58 bytes */
+struct mios_jpeg_request {              /* selectors 1/3, 0x58 bytes */
 	uint32_t srcID, srcAllocSize, dstID, dstAllocSize;
 	uint32_t written, width, height, quality, flags, cropX, cropY, chroma;
 	uint64_t callback, refcon, arg;
 	uint32_t traceID, decode[2];         /* 0x48, 0x4c-0x53 (decode only) */
 	uint32_t rstLogging;                 /* 0x54 */
 };
-static_assert(sizeof(struct mapple_jpeg_request) == 0x58, "AppleJPEGDriver requests are 0x58 bytes");
+static_assert(sizeof(struct mios_jpeg_request) == 0x58, "AppleJPEGDriver requests are 0x58 bytes");
 
 class MTKJPEGEncoder : public IOService {
 	OSDeclareDefaultStructors(MTKJPEGEncoder);
 public:
 	virtual bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
 	virtual IOReturn newUserClient(task_t owningTask, void *securityID, UInt32 type, IOUserClient **handler) APPLE_KEXT_OVERRIDE;
-	IOReturn encode(struct mapple_jpeg_request *req);
+	IOReturn encode(struct mios_jpeg_request *req);
 	void refused(void) { OSIncrementAtomic64((SInt64 *)&fRefused); }
 private:
 	void publishStats(void);
 	IOLock *fLock;
-	struct mapple_jpgenc *fHW;
+	struct mios_jpgenc *fHW;
 	uint64_t fRefused, fErrors, fOverruns;
 };
 
@@ -90,16 +90,16 @@ bool
 MTKJPEGEncoder::start(IOService *provider)
 {
 	int mode = 0;
-	PE_parse_boot_argn_alias("mp_jpeg", "vivajpeg", &mode, sizeof(mode));
+	PE_parse_boot_argn_alias("mi_jpeg", "vivajpeg", &mode, sizeof(mode));
 	if (mode <= 0) {
-		IOLog("JPEG: off (boot-arg mp_jpeg=1 publishes the hardware encoder)\n");
+		IOLog("JPEG: off (boot-arg mi_jpeg=1 publishes the hardware encoder)\n");
 		return false;
 	}
 	fLock = IOLockAlloc();
 	if (fLock == NULL || !IOService::start(provider)) {
 		return false;
 	}
-	fHW = mapple_jpgenc_create(JPEG_MAX_PIXELS);
+	fHW = mios_jpgenc_create(JPEG_MAX_PIXELS);
 	if (fHW == NULL) {
 		return false;
 	}
@@ -141,7 +141,7 @@ MTKJPEGEncoder::publishStats(void)
 	}
 	uint64_t enc = 0, fail = 0, bytes = 0, cycles = 0;
 	if (fHW != NULL) {
-		mapple_jpgenc_stats(fHW, &enc, &fail, &bytes, &cycles);
+		mios_jpgenc_stats(fHW, &enc, &fail, &bytes, &cycles);
 	}
 	setNumber(this, d, "encodes", enc);
 	setNumber(this, d, "failures", fail + fErrors);
@@ -162,15 +162,15 @@ levelQuality(uint32_t level)
 }
 
 IOReturn
-MTKJPEGEncoder::encode(struct mapple_jpeg_request *req)
+MTKJPEGEncoder::encode(struct mios_jpeg_request *req)
 {
-	MappleSurface *src = mapple_surface_copy(req->srcID), *dst = mapple_surface_copy(req->dstID);
+	MiOSSurface *src = mios_surface_copy(req->srcID), *dst = mios_surface_copy(req->dstID);
 	IOReturn ret = kIOReturnBadArgument;
 	if (src == NULL || dst == NULL) {
 		goto out;
 	}
 	{
-		struct mapple_jpgenc_image img = {};
+		struct mios_jpgenc_image img = {};
 		uint32_t w = req->width ? req->width : src->width, h = req->height ? req->height : src->height;
 		uintptr_t sk = src->kernelAddress(), dk = dst->kernelAddress();
 		if (sk == 0 || dk == 0 || w > src->width || h > src->height || req->cropX || req->cropY) {
@@ -180,11 +180,11 @@ MTKJPEGEncoder::encode(struct mapple_jpeg_request *req)
 		img.width = w;
 		img.height = h;
 		if ((src->pixelFormat == PF_YUVF || src->pixelFormat == PF_YUVS) && src->bytesPerElement >= 2) {
-			img.format = kMappleJpegYUYV;
+			img.format = kMiOSJpegYUYV;
 			img.y = (const uint8_t *)sk + src->offset;
 			img.yBytesPerRow = src->bytesPerRow;
 		} else if ((src->pixelFormat == PF_420F || src->pixelFormat == PF_420V) && src->planeCount >= 2) {
-			img.format = kMappleJpegNV12;
+			img.format = kMiOSJpegNV12;
 			img.y = (const uint8_t *)sk + src->planes[0].offset;
 			img.yBytesPerRow = src->planes[0].bytesPerRow;
 			img.uv = (const uint8_t *)sk + src->planes[1].offset;
@@ -194,17 +194,17 @@ MTKJPEGEncoder::encode(struct mapple_jpeg_request *req)
 			goto out;
 		}
 		/* the encoder writes the source through the GPU possibly (pool buffers); wait, then read fresh lines */
-		if (!mapple_gpu_surface_idle(src, NULL)) {
-			mapple_gpu_surface_wait(src, JPEG_GPU_WAIT_MS);
+		if (!mios_gpu_surface_idle(src, NULL)) {
+			mios_gpu_surface_wait(src, JPEG_GPU_WAIT_MS);
 		}
-		if (!mapple_gpu_surface_idle(dst, NULL)) {
-			mapple_gpu_surface_wait(dst, JPEG_GPU_WAIT_MS);
+		if (!mios_gpu_surface_idle(dst, NULL)) {
+			mios_gpu_surface_wait(dst, JPEG_GPU_WAIT_MS);
 		}
-		mapple_surface_before_cpu_access(src);
-		mapple_surface_before_cpu_access(dst);
+		mios_surface_before_cpu_access(src);
+		mios_surface_before_cpu_access(dst);
 		size_t cap = dst->allocSize, len = 0;
 		IOLockLock(fLock);
-		ret = mapple_jpgenc_encode(fHW, &img, levelQuality(req->quality), (uint8_t *)dk, cap, &len, NULL);
+		ret = mios_jpgenc_encode(fHW, &img, levelQuality(req->quality), (uint8_t *)dk, cap, &len, NULL);
 		if (ret == kIOReturnNoSpace) {
 			fOverruns++;
 		} else if (ret != kIOReturnSuccess) {
@@ -212,7 +212,7 @@ MTKJPEGEncoder::encode(struct mapple_jpeg_request *req)
 		}
 		IOLockUnlock(fLock);
 		if (ret == kIOReturnSuccess) {
-			mapple_surface_cpu_wrote(dst);
+			mios_surface_cpu_wrote(dst);
 			req->written = (uint32_t)len;
 			req->width = w;
 			req->height = h;
@@ -248,11 +248,11 @@ MTKJPEGEncoderUserClient::externalMethod(uint32_t selector, IOExternalMethodArgu
 {
 	switch (selector) {
 	case 3: {
-		if (args->structureInput == NULL || args->structureInputSize != sizeof(struct mapple_jpeg_request) ||
-		    args->structureOutput == NULL || args->structureOutputSize < sizeof(struct mapple_jpeg_request)) {
+		if (args->structureInput == NULL || args->structureInputSize != sizeof(struct mios_jpeg_request) ||
+		    args->structureOutput == NULL || args->structureOutputSize < sizeof(struct mios_jpeg_request)) {
 			return kIOReturnBadArgument;
 		}
-		struct mapple_jpeg_request req;
+		struct mios_jpeg_request req;
 		memcpy(&req, args->structureInput, sizeof(req));
 		IOReturn ret = fOwner->encode(&req);
 		memcpy(args->structureOutput, &req, sizeof(req));

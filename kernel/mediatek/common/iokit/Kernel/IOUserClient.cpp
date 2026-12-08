@@ -2603,33 +2603,33 @@ static
 #if defined(ARM64_BOARD_CONFIG_MT6781)
 /*
  * IOKit trace: registry and matching calls made by the processes
- * named in boot-arg mp_iokit_log (comma separated, default "backboardd,SpringBoard";
+ * named in boot-arg mi_iokit_log (comma separated, default "backboardd,SpringBoard";
  * "-" turns it off) are printed as "IOK name: ...", at most 400 lines per
  * boot, to find out what a daemon looks for before it gives up.
  */
-static char mapple_iolog_names[128];
-static int mapple_iolog_parsed;
-static uint32_t mapple_iolog_lines;
+static char mios_iolog_names[128];
+static int mios_iolog_parsed;
+static uint32_t mios_iolog_lines;
 
 static bool
-mapple_iolog(char *name, size_t len)
+mios_iolog(char *name, size_t len)
 {
-	if (!mapple_iolog_parsed) {
-		if (!PE_parse_boot_argn_alias("mp_iokit_log", "sweetiolog", mapple_iolog_names, sizeof(mapple_iolog_names))) {
-			strlcpy(mapple_iolog_names, "backboardd,SpringBoard", sizeof(mapple_iolog_names));
+	if (!mios_iolog_parsed) {
+		if (!PE_parse_boot_argn_alias("mi_iokit_log", "sweetiolog", mios_iolog_names, sizeof(mios_iolog_names))) {
+			strlcpy(mios_iolog_names, "backboardd,SpringBoard", sizeof(mios_iolog_names));
 		}
-		mapple_iolog_parsed = 1;
+		mios_iolog_parsed = 1;
 	}
-	if (mapple_iolog_lines >= 400) {
+	if (mios_iolog_lines >= 400) {
 		return false;
 	}
 	proc_selfname(name, (int)len);
 	size_t n = strlen(name);
-	for (const char *t = mapple_iolog_names; *t;) {
+	for (const char *t = mios_iolog_names; *t;) {
 		const char *end = strchr(t, ',');
 		size_t tl = end ? (size_t)(end - t) : strlen(t);
 		if (tl == n && n > 0 && strncmp(t, name, n) == 0) {
-			mapple_iolog_lines++;
+			mios_iolog_lines++;
 			return true;
 		}
 		if (!end) {
@@ -2642,7 +2642,7 @@ mapple_iolog(char *name, size_t len)
 
 /* Compact XML of a matching dictionary, at most 240 characters. */
 static void
-mapple_iolog_dict(const char *name, const char *what, OSObject *dict, const char *result)
+mios_iolog_dict(const char *name, const char *what, OSObject *dict, const char *result)
 {
 	OSSerialize *ser = OSSerialize::withCapacity(256);
 	const char *text = "?";
@@ -2677,7 +2677,7 @@ internal_io_service_get_matching_services(
 		OSIterator *found = IOService::getMatchingServices( dict );
 #if defined(ARM64_BOARD_CONFIG_MT6781)
 		char sname[32];
-		if (mapple_iolog(sname, sizeof(sname))) {
+		if (mios_iolog(sname, sizeof(sname))) {
 			unsigned int count = 0;
 			if (found != NULL) {
 				while (found->getNextObject() != NULL) {
@@ -2687,7 +2687,7 @@ internal_io_service_get_matching_services(
 			}
 			char res[16];
 			snprintf(res, sizeof(res), "%u found", count);
-			mapple_iolog_dict(sname, "matching", dict, res);
+			mios_iolog_dict(sname, "matching", dict, res);
 		}
 #endif
 		*existing = IOUserIterator::withIterator(found);
@@ -2777,8 +2777,8 @@ internal_io_service_get_matching_service(
 		kr = *service ? kIOReturnSuccess : kIOReturnNotFound;
 #if defined(ARM64_BOARD_CONFIG_MT6781)
 		char sname[32];
-		if (mapple_iolog(sname, sizeof(sname))) {
-			mapple_iolog_dict(sname, "matching1", dict,
+		if (mios_iolog(sname, sizeof(sname))) {
+			mios_iolog_dict(sname, "matching1", dict,
 			    *service ? (*service)->getMetaClass()->getClassName() : "none");
 		}
 #endif
@@ -2888,8 +2888,8 @@ internal_io_service_add_notification(
 #if defined(ARM64_BOARD_CONFIG_MT6781)
 		{
 			char sname[32];
-			if (mapple_iolog(sname, sizeof(sname))) {
-				mapple_iolog_dict(sname, notification_type, dict, "notify");
+			if (mios_iolog(sname, sizeof(sname))) {
+				mios_iolog_dict(sname, notification_type, dict, "notify");
 			}
 		}
 #endif
@@ -3363,7 +3363,7 @@ is_io_registry_entry_from_path(
 #if defined(ARM64_BOARD_CONFIG_MT6781)
 	{
 		char sname[32];
-		if (mapple_iolog(sname, sizeof(sname))) {
+		if (mios_iolog(sname, sizeof(sname))) {
 			IOLog("IOK %s: path %.200s -> %s\n", sname, path,
 			    entry ? entry->getMetaClass()->getClassName() : "none");
 		}
@@ -3632,11 +3632,11 @@ IOCopyPropertyCompatible(IORegistryEntry * regEntry, const char * name)
 }
 
 #if defined(ARM64_BOARD_CONFIG_MT6781)
-/* Mapple GPU (iokit/Kernel/arm/MappleGPU.cpp): logs userspace reads of the accelerator's properties. */
-extern void mapple_gpu_property_read(IORegistryEntry *entry, const char *key, bool found);
-#define MAPPLE_GPU_PROPERTY_READ(e, k, f) mapple_gpu_property_read((e), (k), (f))
+/* MiOS GPU (iokit/Kernel/arm/MiOSGPU.cpp): logs userspace reads of the accelerator's properties. */
+extern void mios_gpu_property_read(IORegistryEntry *entry, const char *key, bool found);
+#define MIOS_GPU_PROPERTY_READ(e, k, f) mios_gpu_property_read((e), (k), (f))
 #else
-#define MAPPLE_GPU_PROPERTY_READ(e, k, f) do { } while (0)
+#define MIOS_GPU_PROPERTY_READ(e, k, f) do { } while (0)
 #endif
 
 /* Routine io_registry_entry_get_property */
@@ -3666,7 +3666,7 @@ is_io_registry_entry_get_property_bytes(
 #endif
 
 	obj = IOCopyPropertyCompatible(entry, property_name);
-	MAPPLE_GPU_PROPERTY_READ(entry, property_name, obj != NULL);
+	MIOS_GPU_PROPERTY_READ(entry, property_name, obj != NULL);
 	if (!obj) {
 		return kIOReturnNoResources;
 	}
@@ -3735,7 +3735,7 @@ is_io_registry_entry_get_property(
 #endif
 
 	obj = IOCopyPropertyCompatible(entry, property_name);
-	MAPPLE_GPU_PROPERTY_READ(entry, property_name, obj != NULL);
+	MIOS_GPU_PROPERTY_READ(entry, property_name, obj != NULL);
 	if (!obj) {
 		return kIOReturnNotFound;
 	}
@@ -3784,7 +3784,7 @@ is_io_registry_entry_get_property_recursively(
 
 	obj = entry->copyProperty( property_name,
 	    IORegistryEntry::getPlane( plane ), options );
-	MAPPLE_GPU_PROPERTY_READ(entry, property_name, obj != NULL);
+	MIOS_GPU_PROPERTY_READ(entry, property_name, obj != NULL);
 	if (!obj) {
 		return kIOReturnNotFound;
 	}
@@ -3885,7 +3885,7 @@ is_io_registry_entry_get_properties_bin_buf(
 	if (!s) {
 		return kIOReturnNoMemory;
 	}
-	MAPPLE_GPU_PROPERTY_READ(entry, "*", true);
+	MIOS_GPU_PROPERTY_READ(entry, "*", true);
 
 
 	compatProperties = entry->copyProperty(gIOUserServicePropertiesKey);
@@ -4015,7 +4015,7 @@ is_io_registry_entry_get_property_bin_buf(
 	}
 
 	sym->release();
-	MAPPLE_GPU_PROPERTY_READ(gpuEntry, property_name, obj != NULL);
+	MIOS_GPU_PROPERTY_READ(gpuEntry, property_name, obj != NULL);
 	if (!obj) {
 		return err;
 	}
@@ -4197,7 +4197,7 @@ is_io_registry_entry_get_child_iterator(
 #if defined(ARM64_BOARD_CONFIG_MT6781)
 	{
 		char sname[32];
-		if (mapple_iolog(sname, sizeof(sname))) {
+		if (mios_iolog(sname, sizeof(sname))) {
 			IOLog("IOK %s: children of %s in %.32s\n", sname, entry->getName(), plane);
 		}
 	}
@@ -4420,7 +4420,7 @@ is_io_service_open_extended(
 #if defined(ARM64_BOARD_CONFIG_MT6781)
 		{
 			char sname[32];
-			if (mapple_iolog(sname, sizeof(sname))) {
+			if (mios_iolog(sname, sizeof(sname))) {
 				IOLog("IOK %s: open %s type %u -> 0x%x\n", sname,
 				    service->getMetaClass()->getClassName(), connect_type, res);
 			}

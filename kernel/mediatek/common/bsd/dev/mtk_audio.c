@@ -1,5 +1,5 @@
 /*
- * The realme 8i's speaker and vibration motor, behind the audio plug-in's /dev nodes (bsd/dev/mapple_audio.c).
+ * The realme 8i's speaker and vibration motor, behind the audio plug-in's /dev nodes (bsd/dev/mios_audio.c).
  *
  * Speaker: AFE memif DL1 -> ADDA DL (osfmk/arm64/mt6781_afe.c) -> the MT6366 codec's line-out (left, from DAC R) ->
  * an analog amplifier on GPIO164: an SIA8109 (one-wire, mode 6) or an AW87319 (I2C3 0x58). Which one this phone has
@@ -8,24 +8,24 @@
  * are the ceiling, and the writes enforce it: MTKPwrap::writeAudio (codec, VIBR), mt6781_afe.c (clocks, AFE),
  * pa_write() here (the amplifier). The samples go through the speaker guard (bsd/dev/speaker_guard.c) last.
  *
- * Boot-arg mp_audio_steps (default 5; 0 on a safe boot, whose line has mp_bootrec=0), each with the ones before it:
+ * Boot-arg mi_audio_steps (default 5; 0 on a safe boot, whose line has mi_bootrec=0), each with the ones before it:
  *   0  status, read only: the codec's rails and IDs, the AFE's clocks and pins, the amplifier's pin, the motor's rail
- *   1  clocks, AFE, ADDA DL and the codec's supplies and digital path up; held mp_audio_secs, then all down
+ *   1  clocks, AFE, ADDA DL and the codec's supplies and digital path up; held mi_audio_secs, then all down
  *   2  the codec's line-out up and a 1 kHz tone through DL1, the amplifier off; held, then down
  *   3  the amplifier checked and on, the tone through the guard; held, then down
- *   4  iOS plays: /dev/mapple-audio through the guard; the amplifier on while there is sound, off after 3 s without
- *   5  the mic too: AIN0 through the codec's UL and VUL12 to /dev/mapple-mic, up only while that is open
+ *   4  iOS plays: /dev/mios-audio through the guard; the amplifier on while there is sound, off after 3 s without
+ *   5  the mic too: AIN0 through the codec's UL and VUL12 to /dev/mios-mic, up only while that is open
  * Steps 3 and 4 are refused (taken as 2) while PA_FITTED is not set, and for an AW87319 while AW_ANDROID is not.
- * mp_audio_below (default 160 = 20 dB, at most 90 dB) how far under Android's level the speaker stays (Darwin's volume
- * is under that); mp_audio_gain (default 0, at most 12 dB) the guard's gain; mp_audio_secs (default 5) for steps 1-3.
+ * mi_audio_below (default 160 = 20 dB, at most 90 dB) how far under Android's level the speaker stays (Darwin's volume
+ * is under that); mi_audio_gain (default 0, at most 12 dB) the guard's gain; mi_audio_secs (default 5) for steps 1-3.
  *
- * Boot-arg mp_audio_rcv (default 2), bits: 1 first, the tone 5 s on the earpiece (the codec's handset driver from DAC L,
+ * Boot-arg mi_audio_rcv (default 2), bits: 1 first, the tone 5 s on the earpiece (the codec's handset driver from DAC L,
  * no amplifier) at RCV_FIRST, 10 dB under Android's handset gain; the speaker's steps after it. 2 with step 4, iOS's
- * earpiece route: what the plug-in says plays on the earpiece (MAPPLE_AUDIO_SET_ROUTE) does, at RCV_FIRST, Darwin's
+ * earpiece route: what the plug-in says plays on the earpiece (MIOS_AUDIO_SET_ROUTE) does, at RCV_FIRST, Darwin's
  * volume in the samples; without it, it plays on the speaker.
  *
- * Boot-arg mp_vib_steps (default 2; 0 on a safe boot): 0 status; 1 one 100 ms buzz at Android's VIBR voltage;
- * 2 /dev/mapple-haptic runs the motor while iOS's haptic waveform is loud enough: at least 30 ms (Android's vib_timer),
+ * Boot-arg mi_vib_steps (default 2; 0 on a safe boot): 0 status; 1 one 100 ms buzz at Android's VIBR voltage;
+ * 2 /dev/mios-haptic runs the motor while iOS's haptic waveform is loud enough: at least 30 ms (Android's vib_timer),
  * at most 1 s at a time, then 1 s off. Only Android's full-strength VIBR code (VIBR_VOSEL, MTKPwrap's whitelist).
  */
 #if defined(ARM64_BOARD_CONFIG_MT6781)
@@ -38,7 +38,7 @@
 #include <machine/machine_routines.h>
 #include <pexpert/pexpert.h>
 #include <sys/systm.h>
-#include <sys/mapple_audio.h>
+#include <sys/mios_audio.h>
 #include "mtk_audio_level.h"
 
 extern kern_return_t thread_terminate(thread_t thread);
@@ -46,8 +46,8 @@ void mtk_audio_start(void);                                                     
 extern void mtk_torch_start(void);                                                     /* bsd/dev/mtk_torch.c */
 extern int mtk_pwrap_read(uint32_t addr, uint32_t *value);                             /* MTKPwrap.cpp */
 extern int mtk_pwrap_write_audio(uint32_t addr, uint32_t mask, uint32_t value);
-extern int mapple_gpio_set(uint32_t pin, int high);                                    /* MTKIO.cpp */
-extern int mapple_i2c_xfer_bus(uint32_t bus, uint8_t addr, const uint8_t *wbuf, uint32_t wlen, uint8_t *rbuf, uint32_t rlen);
+extern int mios_gpio_set(uint32_t pin, int high);                                    /* MTKIO.cpp */
+extern int mios_i2c_xfer_bus(uint32_t bus, uint8_t addr, const uint8_t *wbuf, uint32_t wlen, uint8_t *rbuf, uint32_t rlen);
 extern void mt6781_afe_status(void);                                                   /* osfmk/arm64/mt6781_afe.c */
 extern void mt6781_gpio_pin(uint32_t pin, uint32_t *mode, bool *output, bool *high);
 extern bool mt6781_afe_up(void);
@@ -327,7 +327,7 @@ static const uint8_t sia_regs[14] = { 0x07, 0x80, 0xcc, 0x19, 0x26, 0x0a, 0x02, 
 static bool
 pa_read(uint8_t addr, uint8_t reg, uint8_t *value)
 {
-	return mapple_i2c_xfer_bus(PA_BUS, addr, &reg, 1, value, 1) == 0;
+	return mios_i2c_xfer_bus(PA_BUS, addr, &reg, 1, value, 1) == 0;
 }
 
 static bool
@@ -346,7 +346,7 @@ pa_write(uint8_t addr, uint8_t reg, uint8_t value)
 		printf("audio: amplifier: refused write %#x reg %#x <- %#x\n", addr, reg, value);
 		return false;
 	}
-	if (mapple_i2c_xfer_bus(PA_BUS, addr, w, 2, NULL, 0) != 0 ||
+	if (mios_i2c_xfer_bus(PA_BUS, addr, w, 2, NULL, 0) != 0 ||
 	    (!(addr == AW87319 && (reg == AW_UNLOCK || (reg == 0x01 && value == 0))) &&
 	    (!pa_read(addr, reg, &now) || now != value))) {
 		printf("audio: amplifier: %#x reg %#x <- %#x FAILED (reads %#x)\n", addr, reg, value, now);
@@ -358,7 +358,7 @@ pa_write(uint8_t addr, uint8_t reg, uint8_t value)
 static bool
 pin(int high)
 {
-	return mapple_gpio_set(PA_PIN, high) == 0;
+	return mios_gpio_set(PA_PIN, high) == 0;
 }
 
 /*
@@ -449,7 +449,7 @@ pa_detect(void)
 		uint8_t reg = 0;
 		int i;
 
-		for (i = 0; i < 40 && mapple_i2c_xfer_bus(PA_BUS, AW87319, &reg, 1, &aw, 1) == -1; i++) {
+		for (i = 0; i < 40 && mios_i2c_xfer_bus(PA_BUS, AW87319, &reg, 1, &aw, 1) == -1; i++) {
 			ms(250);
 		}
 		if (i == 40) {
@@ -543,7 +543,7 @@ static uint32_t dl_bytes, dl_write, underruns;
 static uint64_t last_sound, last_feed, gap_max;
 static bool fed_tone, primed;   /* what the amplifier's waits feed; DL1's write position set from its own once */
 
-/* /dev/mapple-audio's sink (the writer's thread, must not wait): into the ring, what fits. */
+/* /dev/mios-audio's sink (the writer's thread, must not wait): into the ring, what fits. */
 static uint32_t
 sink(const int16_t *frames, uint32_t count)
 {
@@ -623,7 +623,7 @@ feed(bool tone)
 		dl_write = (pos + 1024) % dl_bytes;
 		queued = 1024;
 	}
-	(void)mapple_audio_volume(&darwin, &muted, &gen);
+	(void)mios_audio_volume(&darwin, &muted, &gen);
 	uint32_t below = below_base + (tone ? 0 : darwin), code = mtk_audio_lol_code(below);
 	if (code != lol_now && !on_receiver) {
 		if (mtk_pwrap_write_audio(0x248a, 0x001f, code) == 0) {      /* LOL: the speaker's */
@@ -686,7 +686,7 @@ report(const char *when)
 
 #define PGA_ANDROID     2               /* the mic's PGA while Android records (AUDENC_ANA_CON0/1 [10:8]): 12 dB */
 #define MICBIAS_VREF    2               /* mic bias 0 at 1.9 V, Android's (AUDENC_ANA_CON9 [6:4]) */
-#define MIC_FRAMES      8192            /* 170 ms between VUL12 and /dev/mapple-mic */
+#define MIC_FRAMES      8192            /* 170 ms between VUL12 and /dev/mios-mic */
 
 static volatile uint32_t *ul;
 static uint32_t ul_bytes, ul_read, mic_peak, mic_overruns;
@@ -762,7 +762,7 @@ mic_codec_down(void)
 	printf("audio: codec: mic down\n");
 }
 
-/* /dev/mapple-mic's source (the reader's thread): what the poller has, never waiting. */
+/* /dev/mios-mic's source (the reader's thread): what the poller has, never waiting. */
 static uint32_t
 mic_source(int16_t *samples, uint32_t count)
 {
@@ -775,11 +775,11 @@ mic_source(int16_t *samples, uint32_t count)
 	return n;
 }
 
-/* Step 5, each round: the mic up while /dev/mapple-mic is open, down when it closes; VUL12's new frames (left: AIN0) on. */
+/* Step 5, each round: the mic up while /dev/mios-mic is open, down when it closes; VUL12's new frames (left: AIN0) on. */
 static void
 mic_poll(void)
 {
-	bool want = mapple_audio_mic_open();
+	bool want = mios_audio_mic_open();
 	uint64_t second, now = mach_absolute_time();
 	uint32_t pos;
 
@@ -848,12 +848,12 @@ static void
 route_poll(void)
 {
 	static bool failed_rcv, said_off;
-	bool want = mapple_audio_route() == MAPPLE_AUDIO_ROUTE_RECEIVER;
+	bool want = mios_audio_route() == MIOS_AUDIO_ROUTE_RECEIVER;
 
 	if (want && !(rcv & 2)) {
 		if (!said_off) {
 			said_off = true;
-			printf("audio: iOS asks for the earpiece; mp_audio_rcv has no 2: the speaker plays it\n");
+			printf("audio: iOS asks for the earpiece; mi_audio_rcv has no 2: the speaker plays it\n");
 		}
 		return;
 	}
@@ -880,7 +880,7 @@ route_poll(void)
 	printf("audio: iOS plays on the speaker\n");
 }
 
-/* mp_audio_rcv: the tone on the earpiece, everything else down, then all down again for the speaker's steps. */
+/* mi_audio_rcv: the tone on the earpiece, everything else down, then all down again for the speaker's steps. */
 static void
 receiver_test(void)
 {
@@ -946,10 +946,10 @@ audio_thread(__unused void *arg, __unused wait_result_t w)
 	nanoseconds_to_absolutetime(NSEC_PER_SEC, &second);
 	if (steps >= 4 && dl1 && pa_kind != PA_NONE) {
 		if (steps == 5) {
-			mapple_audio_set_source("the mic", mic_source);
+			mios_audio_set_source("the mic", mic_source);
 		}
 		/* iOS: for good. The amplifier on with the first sound, off after 3 s without. */
-		mapple_audio_set_sink("the speaker", sink);
+		mios_audio_set_sink("the speaker", sink);
 		for (;;) {
 			route_poll();
 			feed(false);
@@ -1003,13 +1003,13 @@ audio_thread(__unused void *arg, __unused wait_result_t w)
 	}
 	status();
 out:
-	printf("audio: mp_audio_steps=%u done\n", steps);
+	printf("audio: mi_audio_steps=%u done\n", steps);
 	thread_terminate(current_thread());
 }
 
 /* ---- the motor ---- */
 
-static uint64_t vib_until;      /* mach time the motor may run to: /dev/mapple-haptic's sink sets it */
+static uint64_t vib_until;      /* mach time the motor may run to: /dev/mios-haptic's sink sets it */
 
 static void
 vib_haptic(uint32_t peak, uint32_t frames)
@@ -1040,7 +1040,7 @@ vib_thread(__unused void *arg, __unused wait_result_t w)
 	bool on = false;
 
 	if (VIBR_VOSEL > 15) {
-		printf("audio: vibr: mp_vib_steps=%u refused: Android's VIBR voltage is not known yet\n", vib_steps);
+		printf("audio: vibr: mi_vib_steps=%u refused: Android's VIBR voltage is not known yet\n", vib_steps);
 		thread_terminate(current_thread());
 	}
 	if (mtk_pwrap_write_audio(0x1e44, 0x0f00, VIBR_VOSEL << 8) != 0 || mtk_pwrap_write_audio(0x1d0a, 0x0001, 0x0001) != 0) {
@@ -1055,7 +1055,7 @@ vib_thread(__unused void *arg, __unused wait_result_t w)
 		thread_terminate(current_thread());
 	}
 	nanoseconds_to_absolutetime(NSEC_PER_SEC, &second);
-	mapple_audio_set_haptic(vib_haptic);
+	mios_audio_set_haptic(vib_haptic);
 	printf("audio: vibr: iOS's haptics run the motor\n");
 	for (;; ms(5)) {
 		uint64_t now = mach_absolute_time();
@@ -1078,25 +1078,25 @@ mtk_audio_start(void)
 	thread_t t;
 	uint32_t record = 1;
 
-	(void)PE_parse_boot_argn("mp_bootrec", &record, sizeof(record));
+	(void)PE_parse_boot_argn("mi_bootrec", &record, sizeof(record));
 	steps = record == 0 ? 0 : 5;
 	vib_steps = record == 0 ? 0 : 2;
-	(void)PE_parse_boot_argn("mp_audio_steps", &steps, sizeof(steps));
-	(void)PE_parse_boot_argn("mp_audio_below", &below_base, sizeof(below_base));
-	(void)PE_parse_boot_argn("mp_audio_gain", &gain, sizeof(gain));
-	(void)PE_parse_boot_argn("mp_audio_secs", &secs, sizeof(secs));
-	(void)PE_parse_boot_argn("mp_vib_steps", &vib_steps, sizeof(vib_steps));
-	(void)PE_parse_boot_argn("mp_audio_rcv", &rcv, sizeof(rcv));
+	(void)PE_parse_boot_argn("mi_audio_steps", &steps, sizeof(steps));
+	(void)PE_parse_boot_argn("mi_audio_below", &below_base, sizeof(below_base));
+	(void)PE_parse_boot_argn("mi_audio_gain", &gain, sizeof(gain));
+	(void)PE_parse_boot_argn("mi_audio_secs", &secs, sizeof(secs));
+	(void)PE_parse_boot_argn("mi_vib_steps", &vib_steps, sizeof(vib_steps));
+	(void)PE_parse_boot_argn("mi_audio_rcv", &rcv, sizeof(rcv));
 	steps = steps > 5 ? 5 : steps;
 	if (steps >= 3 && (PA_FITTED == PA_NONE || (PA_FITTED == PA_AW87319 && !AW_ANDROID))) {
-		printf("audio: mp_audio_steps=%u refused: the amplifier (and an AW87319's registers) not known from Android yet; "
+		printf("audio: mi_audio_steps=%u refused: the amplifier (and an AW87319's registers) not known from Android yet; "
 		    "taken as 2\n", steps);
 		steps = 2;
 	}
 	below_base = below_base > 90 * 8 ? 90 * 8 : below_base;
 	gain = gain > SPEAKER_GUARD_MAX_GAIN ? SPEAKER_GUARD_MAX_GAIN : gain;
 	secs = secs < 1 ? 1 : secs > 60 ? 60 : secs;
-	printf("audio: mp_audio_steps=%u (below %u.%u dB, gain %u.%u dB, %u s), mp_vib_steps=%u\n", steps, below_base / 8,
+	printf("audio: mi_audio_steps=%u (below %u.%u dB, gain %u.%u dB, %u s), mi_vib_steps=%u\n", steps, below_base / 8,
 	    below_base % 8 * 10 / 8, gain / 8, gain % 8 * 10 / 8, secs, vib_steps);
 	if (kernel_thread_start(audio_thread, NULL, &t) == KERN_SUCCESS) {
 		thread_deallocate(t);

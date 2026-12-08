@@ -3,7 +3,7 @@
  *
  * The phone has no debugger and daemons log nowhere readable. Every
  * interval a kernel thread prints, for each process named in boot-arg
- * mp_proc_sample (comma separated, default "SpringBoard,backboardd"; "-" = off)
+ * mi_proc_sample (comma separated, default "SpringBoard,backboardd"; "-" = off)
  * and for each of its threads, the user pc/lr/sp and a frame-pointer
  * backtrace as "SMP name[pid] tN pc ... lr ... bt ..." (header line with the
  * shared region slide and the main binary's mach header, to symbolicate
@@ -64,7 +64,7 @@ static void
 proc_sampler_thread(__unused void *arg, __unused wait_result_t wr)
 {
 	static int chan;
-	if (!PE_parse_boot_argn_alias("mp_proc_sample", "sweetsample", proc_sampler_names, sizeof(proc_sampler_names))) {
+	if (!PE_parse_boot_argn_alias("mi_proc_sample", "sweetsample", proc_sampler_names, sizeof(proc_sampler_names))) {
 		strlcpy(proc_sampler_names, "SpringBoard,backboardd", sizeof(proc_sampler_names));
 	}
 	if (proc_sampler_names[0] == '-') {

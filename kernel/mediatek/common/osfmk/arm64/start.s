@@ -286,14 +286,14 @@ LEXT(bootstrap_instructions)
  * The EL2 path assumes no resident hypervisor and CNTVOFF_EL2=0 on boot.
  */
 	.align 2
-	.globl EXT(mapple_secondary_entry)
-LEXT(mapple_secondary_entry)
+	.globl EXT(mios_secondary_entry)
+LEXT(mios_secondary_entry)
 	msr		DAIFSet, #0xf
 	mrs		x1, CurrentEL
 	cmp		x1, #0x4
-	b.eq	Lmapple_secondary_el1
+	b.eq	Lmios_secondary_el1
 	cmp		x1, #0x8
-	b.ne	Lmapple_secondary_bad_el
+	b.ne	Lmios_secondary_bad_el
 	adrp	x1, EXT(LowExceptionVectorBase)@page
 	add		x1, x1, EXT(LowExceptionVectorBase)@pageoff
 	msr		VBAR_EL2, x1
@@ -315,15 +315,15 @@ LEXT(mapple_secondary_entry)
 	MOV64	x1, 0x30d00800
 	msr		SCTLR_EL1, x1
 	isb
-	adrp	x1, Lmapple_secondary_el1@page
-	add		x1, x1, Lmapple_secondary_el1@pageoff
+	adrp	x1, Lmios_secondary_el1@page
+	add		x1, x1, Lmios_secondary_el1@pageoff
 	msr		ELR_EL2, x1
 	mov		x1, #0x3c5			// DAIF masked, AArch64 EL1h
 	msr		SPSR_EL2, x1
 	eret
-Lmapple_secondary_bad_el:
+Lmios_secondary_bad_el:
 	b		.
-Lmapple_secondary_el1:
+Lmios_secondary_el1:
 	/* x0 is deliberately unused; reset_vector selects CPU data by MPIDR. */
 	msr		SPSel, #1
 	b		EXT(LowResetVectorBase)
@@ -519,16 +519,16 @@ LEXT(start_first_cpu)
 	mov		w1, #-1
 	mov		x2, #32
 	mov		x4, #4352
-Lmapple_mark_row:
+Lmios_mark_row:
 	mov		x3, #64
 	mov		x5, x0
-Lmapple_mark_pixel:
+Lmios_mark_pixel:
 	str		w1, [x5], #4
 	subs	x3, x3, #1
-	b.ne	Lmapple_mark_pixel
+	b.ne	Lmios_mark_pixel
 	add		x0, x0, x4
 	subs	x2, x2, #1
-	b.ne	Lmapple_mark_row
+	b.ne	Lmios_mark_row
 	dsb		sy
 #endif
 

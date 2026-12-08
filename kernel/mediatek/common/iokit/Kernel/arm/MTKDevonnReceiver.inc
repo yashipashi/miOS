@@ -3,7 +3,7 @@
  * The loudspeaker is the second AW88394 (0x34, reset GPIO162, right slot) on
  * the same I2S3 bus (mt6855-devonn-common-overlay.dtsi: spk-i2s <3 0>). For
  * iOS playback, memif DL1 reads a ring in the audio SRAM and feeds O0/O1 ->
- * I2S3; bsd/dev/devonn_speaker.c fills the ring from /dev/mapple-audio.
+ * I2S3; bsd/dev/devonn_speaker.c fills the ring from /dev/mios-audio.
  * The speaker uses its factory channel-1 Bypass preset (no DSP firmware). */
 #include <sys/errno.h>
 #include "MTKSpmi.h"

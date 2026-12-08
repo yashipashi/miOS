@@ -1,12 +1,12 @@
 /*
- * iokit/Kernel/arm/hid/MappleILIProtocol.h on this machine: a report, a lost firmware, a version answer, the
+ * iokit/Kernel/arm/hid/MiOSILIProtocol.h on this machine: a report, a lost firmware, a version answer, the
  * firmware's host-download bit and the chip ID.
  *   cc -Wall tools/ili_touch_test.c -o ili_touch_test && ./ili_touch_test
  */
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#include "../iokit/Kernel/arm/hid/MappleILIProtocol.h"
+#include "../iokit/Kernel/arm/hid/MiOSILIProtocol.h"
 
 /* a demo packet with one finger at grid x, y, its checksum set */
 static void

@@ -1,5 +1,5 @@
 /*
- * mapple: force-included (through config_kernel_xnu.h) before every DDK translation unit of the XNU port.
+ * mios: force-included (through config_kernel_xnu.h) before every DDK translation unit of the XNU port.
  * Only macros and plain-C declarations that the DDK expects the OS environment to supply; nothing from XNU's
  * own headers, so that the DDK sources see the same namespace in the kernel and in the host harness.
  */

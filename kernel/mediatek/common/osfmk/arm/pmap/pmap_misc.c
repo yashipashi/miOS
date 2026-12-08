@@ -40,7 +40,7 @@
 
 #if SCHED_HYGIENE_DEBUG && (DEVELOPMENT || DEBUG) && !XNU_MONITOR
 /*
- * Open Mapple: pmap.h declares this out of line for these configs, but the only
+ * miOS: pmap.h declares this out of line for these configs, but the only
  * definition ships in Apple's closed per-SoC pmap. Without the PPL there is
  * no extra state to check.
  */

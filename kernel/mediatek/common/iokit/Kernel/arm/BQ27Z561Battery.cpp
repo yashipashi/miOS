@@ -22,7 +22,7 @@
  *    (100 + 50 mA). Its INT line is EINT 11 (falling edge): status changes
  *    (plug, unplug, charge done) poll at once.
  *
- * Charger writes (boot-arg mp_charge): 0 = never write the charger (it runs on
+ * Charger writes (boot-arg mi_charge): 0 = never write the charger (it runs on
  * whatever LK left, and on its own defaults once its I2C watchdog expires:
  * 4.208 V, so the battery stops at ~85 %); 1 (default) = keep it at the gauge's
  * request: VREG = min(gauge ChargingVoltage, ADT charge-voltage-max) and
@@ -32,17 +32,17 @@
  * defaults). Only REG03 (WD_RST, CHG_CONFIG), REG04 ICHG, REG06 VREG and REG07
  * WATCHDOG are ever written, read-modify-write, each one read back. Gauge
  * values outside 3800..4500 mV / 0..6000 mA, or an unknown PN: no writes.
- * Input limit (boot-arg mp_charge_input, default 2000 mA, 0 = off): D+/D- are on the USB PHY, so BC1.2 says "unknown
- * adapter" (500 mA); unless the Mapple link host tool is active (0182: its heartbeat, not just a configured USB host)
+ * Input limit (boot-arg mi_charge_input, default 2000 mA, 0 = off): D+/D- are on the USB PHY, so BC1.2 says "unknown
+ * adapter" (500 mA); unless the MiOS link host tool is active (0182: its heartbeat, not just a configured USB host)
  * REG00 IINLIM goes to that value (VINDPM protects a weak adapter or port); the tool brings it back to 500 mA.
- * Charge limit (boot-arg mp_charge_limit=N, sysctl kern.mapple_chargelimit,
+ * Charge limit (boot-arg mi_charge_limit=N, sysctl kern.mios_chargelimit,
  * default 100 = off): CHG_CONFIG off at N %, back on below N - 5 %.
  *
- * Low Power Mode: powerd posts com.apple.system.lowpowermode; mappled
- * (tools/mappled) forwards its state to sysctl kern.mapple_lowpower. On: the GPU
- * DVFS ceiling drops to mp_lpm_gpu MHz (default 550) and panel copies get at
- * most mp_lpm_duty % of a CPU (default 10). The battery service carries
- * "LowPowerMode". Boot-arg mp_battery=0 leaves the old static MapplePowerSource.
+ * Low Power Mode: powerd posts com.apple.system.lowpowermode; miosd
+ * (tools/miosd) forwards its state to sysctl kern.mios_lowpower. On: the GPU
+ * DVFS ceiling drops to mi_lpm_gpu MHz (default 550) and panel copies get at
+ * most mi_lpm_duty % of a CPU (default 10). The battery service carries
+ * "LowPowerMode". Boot-arg mi_battery=0 leaves the old static MiOSPowerSource.
  *
  * USB link: "bat" (state, both chips' registers), "bat poll", "bat lpm on|off".
  */
@@ -174,15 +174,15 @@ private:
 
 OSDefineMetaClassAndStructors(BQ27Z561Battery, IOPMPowerSource);
 
-static BQ27Z561Battery *gMappleBattery;
-static int gMappleLowPower;               /* kern.mapple_lowpower */
-static int gMappleChargeLimit = 100;      /* kern.mapple_chargelimit */
-static uint32_t gMappleLPMGpuMHz = 550, gMappleLPMDuty = 10;
+static BQ27Z561Battery *gMiOSBattery;
+static int gMiOSLowPower;               /* kern.mios_lowpower */
+static int gMiOSChargeLimit = 100;      /* kern.mios_chargelimit */
+static uint32_t gMiOSLPMGpuMHz = 550, gMiOSLPMDuty = 10;
 
 extern "C" int usblink_host_configured(void);           /* bsd/dev/usb_link.c */
-extern "C" void mapple_gpu_set_dvfs_cap(uint32_t mhz);      /* MappleGPU.cpp: 0 = no cap */
+extern "C" void mios_gpu_set_dvfs_cap(uint32_t mhz);      /* MiOSGPU.cpp: 0 = no cap */
 extern "C" void mt6781_cpufreq_set_lowpower(int on);        /* osfmk/arm64/mt6781_cpufreq.c: CPU ceilings */
-extern "C" void mapple_fb_set_duty_cap(uint32_t pct);      /* MappleFramebuffer.cpp: 0 = no cap */
+extern "C" void mios_fb_set_duty_cap(uint32_t pct);      /* MiOSFramebuffer.cpp: 0 = no cap */
 
 static uint32_t
 dtU32(IOService *provider, const char *key, uint32_t dflt)
@@ -200,66 +200,66 @@ tenths(int deci)
 /* ---- power policy (Low Power Mode) ---- */
 
 static void
-mapple_power_apply(void)
+mios_power_apply(void)
 {
-	bool on = gMappleLowPower != 0;
-	mapple_gpu_set_dvfs_cap(on ? gMappleLPMGpuMHz : 0);
+	bool on = gMiOSLowPower != 0;
+	mios_gpu_set_dvfs_cap(on ? gMiOSLPMGpuMHz : 0);
 	mt6781_cpufreq_set_lowpower(on);
-	mapple_fb_set_duty_cap(on ? gMappleLPMDuty : 0);
+	mios_fb_set_duty_cap(on ? gMiOSLPMDuty : 0);
 	IOLog("POWER: low power mode %s (GPU ceiling %u MHz, panel copy duty %u %%)\n", on ? "ON" : "off",
-	    on ? gMappleLPMGpuMHz : 0, on ? gMappleLPMDuty : 0);
-	if (gMappleBattery != NULL) {
-		gMappleBattery->lowPowerChanged();
+	    on ? gMiOSLPMGpuMHz : 0, on ? gMiOSLPMDuty : 0);
+	if (gMiOSBattery != NULL) {
+		gMiOSBattery->lowPowerChanged();
 	}
 }
 
 static int
-sysctl_mapple_lowpower(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
+sysctl_mios_lowpower(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
 {
-	int value = gMappleLowPower, changed = 0;
+	int value = gMiOSLowPower, changed = 0;
 	int error = sysctl_io_number(req, value, sizeof(int), &value, &changed);
 	if (error == 0 && changed) {
 		value = value != 0;
-		if (value != gMappleLowPower) {
-			gMappleLowPower = value;
-			mapple_power_apply();
+		if (value != gMiOSLowPower) {
+			gMiOSLowPower = value;
+			mios_power_apply();
 		}
 	}
 	return error;
 }
 
 static int
-sysctl_mapple_chargelimit(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
+sysctl_mios_chargelimit(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
 {
-	int value = gMappleChargeLimit, changed = 0;
+	int value = gMiOSChargeLimit, changed = 0;
 	int error = sysctl_io_number(req, value, sizeof(int), &value, &changed);
 	if (error == 0 && changed) {
 		if (value < 50 || value > 100) {
 			return EINVAL;
 		}
-		gMappleChargeLimit = value;
-		if (gMappleBattery != NULL) {
-			gMappleBattery->pollNow();
+		gMiOSChargeLimit = value;
+		if (gMiOSBattery != NULL) {
+			gMiOSBattery->pollNow();
 		}
 	}
 	return error;
 }
 
-SYSCTL_PROC(_kern, OID_AUTO, mapple_lowpower, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
-    NULL, 0, sysctl_mapple_lowpower, "I", "Open Mapple: Low Power Mode (from powerd through mappled)");
+SYSCTL_PROC(_kern, OID_AUTO, mios_lowpower, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_mios_lowpower, "I", "miOS: Low Power Mode (from powerd through miosd)");
 SYSCTL_PROC(_kern, OID_AUTO, viva_lowpower, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
-    NULL, 0, sysctl_mapple_lowpower, "I", "old name of kern.mapple_lowpower (goes at release 1)");
-SYSCTL_PROC(_kern, OID_AUTO, mapple_chargelimit, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
-    NULL, 0, sysctl_mapple_chargelimit, "I", "Open Mapple: stop charging at this battery percentage (100 = off)");
+    NULL, 0, sysctl_mios_lowpower, "I", "old name of kern.mios_lowpower (goes at release 1)");
+SYSCTL_PROC(_kern, OID_AUTO, mios_chargelimit, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_mios_chargelimit, "I", "miOS: stop charging at this battery percentage (100 = off)");
 SYSCTL_PROC(_kern, OID_AUTO, viva_chargelimit, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
-    NULL, 0, sysctl_mapple_chargelimit, "I", "old name of kern.mapple_chargelimit (goes at release 1)");
+    NULL, 0, sysctl_mios_chargelimit, "I", "old name of kern.mios_chargelimit (goes at release 1)");
 
 /* ---- the power source ---- */
 
 bool
 BQ27Z561Battery::init(OSDictionary *dictionary)
 {
-	/* As MapplePowerSource: IOPMPowerSource only overrides init(void) (its PS dictionary). */
+	/* As MiOSPowerSource: IOPMPowerSource only overrides init(void) (its PS dictionary). */
 	if (!IOPMPowerSource::init()) {
 		return false;
 	}
@@ -413,7 +413,7 @@ BQ27Z561Battery::maintainCharger(BQ27Z561BatterySample *s)
 	}
 	/*
 	 * Input limit. D+/D- go to the USB PHY (usb_switch GPIOs left as LK set them), so the charger's BC1.2 detection
-	 * sees an "unknown adapter" and stays at 500 mA. Unless the Mapple link tool is active it gets 2000 mA (fInputMa),
+	 * sees an "unknown adapter" and stays at 500 mA. Unless the MiOS link tool is active it gets 2000 mA (fInputMa),
 	 * also from a computer (0182), whatever BC1.2 says (0186: a Mac port reads CDP); VINDPM backs off if it sags.
 	 */
 	uint32_t vbusStat = s->r[CHG_REG0B] >> 5;
@@ -422,22 +422,22 @@ BQ27Z561Battery::maintainCharger(BQ27Z561BatterySample *s)
 		uint32_t steps = MIN((fInputMa - 100) / 50, (uint32_t)R00_IINLIM);
 		chgUpdate(CHG_REG00, R00_IINLIM, (uint8_t)steps);
 	} else if (fInputMa != 0 && pg && usblink_host_configured() && (s->r[CHG_REG00] & R00_IINLIM) > 8) {
-		chgUpdate(CHG_REG00, R00_IINLIM, 8);            /* the Mapple link tool came: back to 500 mA */
+		chgUpdate(CHG_REG00, R00_IINLIM, 8);            /* the MiOS link tool came: back to 500 mA */
 	}
 	/* charge limit with 5 % hysteresis */
 	bool hold = fLimitHold;
-	if (gMappleChargeLimit >= 100) {
+	if (gMiOSChargeLimit >= 100) {
 		hold = false;
-	} else if (s->soc >= (uint32_t)gMappleChargeLimit) {
+	} else if (s->soc >= (uint32_t)gMiOSChargeLimit) {
 		hold = true;
-	} else if (s->soc + 5 <= (uint32_t)gMappleChargeLimit) {
+	} else if (s->soc + 5 <= (uint32_t)gMiOSChargeLimit) {
 		hold = false;
 	}
 	if (hold != fLimitHold || hold != !(s->r[CHG_REG03] & R03_CHG_CONFIG)) {
 		if (chgUpdate(CHG_REG03, R03_CHG_CONFIG, hold ? 0 : R03_CHG_CONFIG) == kIOReturnSuccess) {
 			fLimitHold = hold;
 			IOLog("BATTERY: charging %s (limit %d %%, battery %u %%)\n", hold ? "held" : "allowed",
-			    gMappleChargeLimit, s->soc);
+			    gMiOSChargeLimit, s->soc);
 		}
 	}
 	chgRead(0, s->r, sizeof(s->r));
@@ -527,10 +527,10 @@ BQ27Z561Battery::publish(const BQ27Z561BatterySample *s)
 	putNumber("AvgTimeToFull", s->fgOK ? s->ttf : 0xffff);
 	putNumber("StateOfCharge", soc);
 	putNumber("ChargingVoltage", s->fgOK ? s->chgMv : 0);
-	putBool("LowPowerMode", gMappleLowPower != 0);
-	putBool("MappleGaugeValid", s->fgOK);
-	putBool("MappleChargerValid", s->chgOK);
-	putBool("MappleChargeLimitHold", fLimitHold);
+	putBool("LowPowerMode", gMiOSLowPower != 0);
+	putBool("MiOSGaugeValid", s->fgOK);
+	putBool("MiOSChargerValid", s->chgOK);
+	putBool("MiOSChargeLimitHold", fLimitHold);
 
 	/* the adapter: from the charger's input detection and its live input limit */
 	OSDictionary *adapter = OSDictionary::withCapacity(8);
@@ -588,7 +588,7 @@ BQ27Z561Battery::publish(const BQ27Z561BatterySample *s)
 	updateStatus();
 
 	if (!fHaveSample || external != fLastExternal || vbus != fLastVbus || chrg != fLastChrg || soc != fLastSoc ||
-	    fLastLPM != (gMappleLowPower != 0)) {
+	    fLastLPM != (gMiOSLowPower != 0)) {
 		IOLog("BATTERY: %u%% %umV %dmA %d.%dC, %s%s%s, vbus %u chrg %u%s%s\n", soc, s->fgOK ? s->mv : 0,
 		    s->fgOK ? s->avgMa : 0, s->fgOK ? s->tempDeciC / 10 : 0, s->fgOK ? tenths(s->tempDeciC) : 0,
 		    external ? "external" : "battery", charging ? ", charging" : "", full ? ", full" : "", vbus, chrg,
@@ -598,7 +598,7 @@ BQ27Z561Battery::publish(const BQ27Z561BatterySample *s)
 	fLastVbus = vbus;
 	fLastChrg = chrg;
 	fLastSoc = soc;
-	fLastLPM = gMappleLowPower != 0;
+	fLastLPM = gMiOSLowPower != 0;
 	fHaveSample = true;
 }
 
@@ -648,12 +648,12 @@ BQ27Z561Battery::lowPowerChanged(void)
 	pollNow();
 }
 
-/* usb_link.c: the Mapple link tool came or went (input limit). */
+/* usb_link.c: the MiOS link tool came or went (input limit). */
 extern "C" void
 bq27z561_usb_changed(void)
 {
-	if (gMappleBattery != NULL) {
-		gMappleBattery->pollNow();
+	if (gMiOSBattery != NULL) {
+		gMiOSBattery->pollNow();
 	}
 }
 
@@ -661,7 +661,7 @@ bool
 BQ27Z561Battery::start(IOService *provider)
 {
 	int enable = 1;
-	PE_parse_boot_argn_alias("mp_battery", "vivabattery", &enable, sizeof(enable));
+	PE_parse_boot_argn_alias("mi_battery", "vivabattery", &enable, sizeof(enable));
 	if (!enable) {
 		return false;
 	}
@@ -672,15 +672,15 @@ BQ27Z561Battery::start(IOService *provider)
 	fMaxMv = MIN(dtU32(provider, "charge-voltage-max", 4448), 4448u);
 	fMaxMa = MIN(dtU32(provider, "charge-current-max", 3000), 3000u);
 	fChargeMode = 1;
-	PE_parse_boot_argn_alias("mp_charge", "vivacharge", &fChargeMode, sizeof(fChargeMode));
+	PE_parse_boot_argn_alias("mi_charge", "vivacharge", &fChargeMode, sizeof(fChargeMode));
 	fInputMa = 2000;
-	PE_parse_boot_argn_alias("mp_charge_input", "vivachargein", &fInputMa, sizeof(fInputMa));      /* wall charger input limit, 0 = never set */
+	PE_parse_boot_argn_alias("mi_charge_input", "vivachargein", &fInputMa, sizeof(fInputMa));      /* wall charger input limit, 0 = never set */
 	fInputMa = fInputMa != 0 ? MIN(MAX(fInputMa, 500u), 3000u) : 0;
-	PE_parse_boot_argn_alias("mp_charge_limit", "vivachargelimit", &gMappleChargeLimit, sizeof(gMappleChargeLimit));
-	gMappleChargeLimit = MIN(MAX(gMappleChargeLimit, 50), 100);
-	PE_parse_boot_argn_alias("mp_lpm_gpu", "vivalpmgpu", &gMappleLPMGpuMHz, sizeof(gMappleLPMGpuMHz));
-	PE_parse_boot_argn_alias("mp_lpm_duty", "vivalpmduty", &gMappleLPMDuty, sizeof(gMappleLPMDuty));
-	gMappleLPMDuty = MIN(MAX(gMappleLPMDuty, 1u), 100u);
+	PE_parse_boot_argn_alias("mi_charge_limit", "vivachargelimit", &gMiOSChargeLimit, sizeof(gMiOSChargeLimit));
+	gMiOSChargeLimit = MIN(MAX(gMiOSChargeLimit, 50), 100);
+	PE_parse_boot_argn_alias("mi_lpm_gpu", "vivalpmgpu", &gMiOSLPMGpuMHz, sizeof(gMiOSLPMGpuMHz));
+	PE_parse_boot_argn_alias("mi_lpm_duty", "vivalpmduty", &gMiOSLPMDuty, sizeof(gMiOSLPMDuty));
+	gMiOSLPMDuty = MIN(MAX(gMiOSLPMDuty, 1u), 100u);
 	fWorkLoop = IOWorkLoop::workLoop();
 	if (fBus == NULL || fWorkLoop == NULL || !IOPMPowerSource::start(provider)) {
 		IOLog("BATTERY: no I2C bus or work loop\n");
@@ -710,7 +710,7 @@ BQ27Z561Battery::start(IOService *provider)
 		OSSafeReleaseNULL(fInterrupt);
 	}
 	fTimer->setTimeoutMS(POLL_MS);
-	gMappleBattery = this;
+	gMiOSBattery = this;
 	registerService();
 	return true;
 }
@@ -754,13 +754,13 @@ BQ27Z561Battery::link(const char *args, char *out, size_t len)
 		}
 		if (strncmp(a, "on", 2) == 0 || strncmp(a, "off", 3) == 0) {
 			int on = a[1] == 'n';
-			if (on != gMappleLowPower) {
-				gMappleLowPower = on;
-				mapple_power_apply();
+			if (on != gMiOSLowPower) {
+				gMiOSLowPower = on;
+				mios_power_apply();
 			}
 		}
-		say("low power mode %s (GPU ceiling %u MHz, panel duty %u %% when on)\n", gMappleLowPower ? "on" : "off",
-		    gMappleLPMGpuMHz, gMappleLPMDuty);
+		say("low power mode %s (GPU ceiling %u MHz, panel duty %u %% when on)\n", gMiOSLowPower ? "on" : "off",
+		    gMiOSLPMGpuMHz, gMiOSLPMDuty);
 		return;
 	}
 	fGate->runActionBlock(^IOReturn {
@@ -788,8 +788,8 @@ BQ27Z561Battery::link(const char *args, char *out, size_t len)
 		say(" %02x", s.r[i]);
 	}
 	say("\nwrites %s (%u, %u failed; last %s), limit %d%%%s, low power %s, polls %u, irqs %u, errors gauge %u charger %u\n",
-	    fChargeMode ? "on" : "off", fWrites, fWriteFails, fLastWrite[0] ? fLastWrite : "-", gMappleChargeLimit,
-	    fLimitHold ? " (holding)" : "", gMappleLowPower ? "on" : "off", fPolls, fIrqs, fFgErrors, fChgErrors);
+	    fChargeMode ? "on" : "off", fWrites, fWriteFails, fLastWrite[0] ? fLastWrite : "-", gMiOSChargeLimit,
+	    fLimitHold ? " (holding)" : "", gMiOSLowPower ? "on" : "off", fPolls, fIrqs, fFgErrors, fChgErrors);
 }
 
 #undef say
@@ -801,19 +801,19 @@ bq27z561_link(const char *args, char *out, size_t len)
 		return;
 	}
 	out[0] = 0;
-	if (gMappleBattery == NULL) {
-		snprintf(out, len, "battery: BQ27Z561Battery not started (mp_battery=0, no /arm-io/i2c3/battery, or I2C3 failed)\n");
+	if (gMiOSBattery == NULL) {
+		snprintf(out, len, "battery: BQ27Z561Battery not started (mi_battery=0, no /arm-io/i2c3/battery, or I2C3 failed)\n");
 		return;
 	}
-	gMappleBattery->link(args, out, len);
+	gMiOSBattery->link(args, out, len);
 }
 
-/* MapplePowerSource steps aside when this driver will run. */
+/* MiOSPowerSource steps aside when this driver will run. */
 extern "C" bool
 bq27z561_present(void)
 {
 	int enable = 1;
-	PE_parse_boot_argn_alias("mp_battery", "vivabattery", &enable, sizeof(enable));
+	PE_parse_boot_argn_alias("mi_battery", "vivabattery", &enable, sizeof(enable));
 	if (!enable) {
 		return false;
 	}

@@ -1,4 +1,4 @@
-# The realme 8i's device tree values, for build/mapple/tools/mkadt.py (with tools/soc/mt6781.py).
+# The realme 8i's device tree values, for build/mios/tools/mkadt.py (with tools/soc/mt6781.py).
 
 # 4 GB of RAM, 0x40000000-0x13fffffff; LK's reservations are all below 0xc0000000 but for dramc-rk at 0x13ffff000, so
 # XNU gets 0xc0000000 up to the 32 MB boundary below it: (base, size).
@@ -10,7 +10,7 @@ ECID = 0x5350414300000001  # 'SPAC' + 1, synthetic
 PRODUCT_NAME = 'realme 8i'
 DISPLAY_GAMUT = 'sRGB'    # the panel is shown as 8-bit BGRA
 # About: serial-number is a placeholder the shim overwrites at each boot with LK's androidboot.serialno.
-ABOUT = dict(serial='MAPPLE0000000000', model='RMX3151', region='', regulatory='RMX3151')
+ABOUT = dict(serial='MIOS000000000000', model='RMX3151', region='', regulatory='RMX3151')
 
 
 def devices(a, ph, phandle, gic_ph, ecid, flags):
@@ -97,7 +97,7 @@ def devices(a, ph, phandle, gic_ph, ecid, flags):
         ]),
     ] if torch else []) + ([
         # --camera: libMobileGestalt's rear-facing-camera and still-camera are /arm-io/isp's camera-rear (any value);
-        # the camera itself is mapple-captured's.
+        # the camera itself is mios-captured's.
         node('isp', [ph(), ('camera-rear', u32(1))]),
     ] + [
         # and the camera's buses (bsd/dev/mtk_cam.c, by bus number): I2C2 for its LDO chip (0x29), I2C4 for the rear
@@ -117,7 +117,7 @@ def devices(a, ph, phandle, gic_ph, ecid, flags):
         ]) for n, base, irq in ((2, 0x11009000, 107), (4, 0x11011000, 109))
     ] if camera else []) + [
         # ILI7807S touch (iokit/Kernel/arm/hid/ILI7807S.cpp): SPI4's pins by hand, a report per low pulse on
-        # EINT 12; firmware sent by mtkloader before the shim (mp_ili_fw= for sending it again).
+        # EINT 12; firmware sent by mtkloader before the shim (mi_ili_fw= for sending it again).
         node('touch', [
             ph(),
             ('compatible', cstr('ilitek,ili7807s')),
@@ -128,8 +128,8 @@ def devices(a, ph, phandle, gic_ph, ecid, flags):
             ('max-y', u32(2047)),
             ('panel-size', u32(FB['width'], FB['height'])),
         ]),
-        # Mali-G57 MC2, the same SoC block as viva's (realme dts: mali@13000000, SPI 274-276): MappleGPU.cpp, which does
-        # nothing without the boot-arg mp_gpu=1|2.
+        # Mali-G57 MC2, the same SoC block as viva's (realme dts: mali@13000000, SPI 274-276): MiOSGPU.cpp, which does
+        # nothing without the boot-arg mi_gpu=1|2.
         node('gpu', [
             ph(),
             ('compatible', cstr('mediatek,mt6781-mali')),

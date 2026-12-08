@@ -5,8 +5,8 @@
  * bootloader, which loaded our boot image from it. This driver reuses that
  * state: it points the transfer request list at its own memory (verifying the
  * host took it before ringing any doorbell) and issues polled SCSI commands,
- * one at a time. It finds one GPT partition by name (boot-arg mp_ufsroot=,
- * default "userdata") on LUN mp_ufslun= or, by default, on the first of LUNs 0-7
+ * one at a time. It finds one GPT partition by name (boot-arg mi_ufsroot=,
+ * default "userdata") on LUN mi_ufslun= or, by default, on the first of LUNs 0-7
  * whose GPT has it (MediaTek keeps the preloader on LUNs 0/1 and the GPT on
  * another; discovery only reads), and exposes it as the BSD disk ufsroot0
  * (rufsroot0), with 512-byte logical sectors over the device's 4 KiB blocks.
@@ -16,7 +16,7 @@
  * a 1 MiB bounce buffer); the host is not cache coherent, so caches are
  * cleaned/invalidated around each command.
  *
- * Writes are refused unless boot-arg mp_ufsrw=1 is set. Every write is checked
+ * Writes are refused unless boot-arg mi_ufsrw=1 is set. Every write is checked
  * against the partition bounds again right before it is issued, so nothing
  * outside the named partition can be written.
  */
@@ -52,7 +52,7 @@ extern int get_preemption_level(void);
 extern kern_return_t kernel_thread_start(thread_continue_t, void *, thread_t *);
 extern void thread_deallocate(thread_t);
 extern int hz;
-static void mapple_log_start(void);
+static void mios_log_start(void);
 extern void proc_sampler_start(void);
 extern void usblink_probe(void);
 
@@ -133,9 +133,9 @@ static struct {
 	uint8_t tag;
 	uint64_t first_block, nblocks;          /* partition, in 4 KiB device blocks */
 	uint32_t secsize;                       /* logical sector size for the BSD layer */
-	bool writable;                          /* boot-arg mp_ufsrw=1 */
-	bool cache;                             /* boot-arg mp_ufscache=1 */
-	bool wait;                              /* boot-arg mp_ufswait=1 */
+	bool writable;                          /* boot-arg mi_ufsrw=1 */
+	bool cache;                             /* boot-arg mi_ufscache=1 */
+	bool wait;                              /* boot-arg mi_ufswait=1 */
 	int bmajor, cmajor;
 	dev_t bdev;
 	bool ready;
@@ -145,7 +145,7 @@ static LCK_GRP_DECLARE(mtk_ufs_grp, "mtk_ufs");
 static LCK_MTX_DECLARE(mtk_ufs_lock, &mtk_ufs_grp);
 
 /*
- * Boot-arg mp_ufsstat=1: every 15 s with I/O, a line of the strategy's statistics since the last one: requests,
+ * Boot-arg mi_ufsstat=1: every 15 s with I/O, a line of the strategy's statistics since the last one: requests,
  * KiB, mean and worst time per request from strategy entry to biodone, and the part of it spent waiting for
  * mtk_ufs_lock. (devonn, 24 Nov 2026: about 50 page-ins a second while 50 processes sat in uninterruptible waits.)
  */
@@ -568,12 +568,12 @@ out:
  * 0180: the MAPPLEBR record (fork/shim/bootrec.h, same layout), because LK write-protects boot_a/boot_b while iOS
  * runs (WRITE(10) -> CHECK CONDITION, DATA PROTECT). The first 4 KiB block of the root partition's last MiB, outside
  * the HFS+ volume (checked from its header before every write); the shim reads it before XNU and uses its command line
- * while the boot partition's payload still holds base_hash's. Writes need mp_ufsrw=1 and go through ufs_write_blocks(),
+ * while the boot partition's payload still holds base_hash's. Writes need mi_ufsrw=1 and go through ufs_write_blocks(),
  * so they stay inside the root partition; the block is read back and compared.
  */
 #define BOOTREC_TAIL_BLOCKS    256u
 #define BOOTREC_LINE           608
-#define BOOTREC_SAFE           0x2u    /* the next boot is a safe boot: set from Mapple (kern.mapple_bootrec), acted on by
+#define BOOTREC_SAFE           0x2u    /* the next boot is a safe boot: set from MiOS (kern.mios_bootrec), acted on by
 					* mtkloader, cleared here once the GUI is up */
 
 struct bootrec_rec {
@@ -588,13 +588,13 @@ struct bootrec_rec {
 };
 _Static_assert(sizeof(struct bootrec_rec) == 672, "MAPPLEBR layout (shim/bootrec.h)");
 
-uint64_t mapple_bootrec_hash(const char *s);
+uint64_t mios_bootrec_hash(const char *s);
 int mtk_ufs_bootfile(bool write, uint64_t base, char *cmdline, size_t len);
 int mtk_ufs_bootrec_raw(bool write, uint8_t *blk);
 void mtk_ufs_safe_clear(void);
 
 uint64_t
-mapple_bootrec_hash(const char *s)
+mios_bootrec_hash(const char *s)
 {
 	uint64_t h = 0xcbf29ce484222325ULL;
 	for (unsigned i = 0; i < BOOTREC_LINE && s[i]; i++) {
@@ -606,7 +606,7 @@ mapple_bootrec_hash(const char *s)
 
 /*
  * Read: the record's command line into cmdline when it is enabled, valid and for base, any base if 0 (else ENOENT).
- * Write: cmdline (empty = disable the record) for base. EROFS without mp_ufsrw=1, ENOSPC when the HFS+ volume
+ * Write: cmdline (empty = disable the record) for base. EROFS without mi_ufsrw=1, ENOSPC when the HFS+ volume
  * reaches the record's block, EINVAL for a bad string, EIO.
  */
 /* mtk_ufs_lock held. ENOSPC unless an HFS+/HFSX volume header says the volume ends before lba. */
@@ -647,7 +647,7 @@ bootrec_write_locked(uint64_t lba, const uint8_t *blk)
 	return error;
 }
 
-/* The record's whole 4 KiB block, unchecked (kern.mapple_bootrec, tools/mappled/bootrec). Writes: mp_ufsrw=1, volume check. */
+/* The record's whole 4 KiB block, unchecked (kern.mios_bootrec, tools/miosd/bootrec). Writes: mi_ufsrw=1, volume check. */
 int
 mtk_ufs_bootrec_raw(bool write, uint8_t *blk)
 {
@@ -712,7 +712,7 @@ mtk_ufs_bootfile(bool write, uint64_t base, char *cmdline, size_t len)
 	memcpy(&rec, b, sizeof(rec));
 	if (!write) {
 		bool ok = memcmp(rec.magic, "MAPPLEBR", 8) == 0 && rec.version == 1 && (rec.flags & 1) && (base == 0 || rec.base_hash == base) &&
-		    strnlen(rec.cmdline, BOOTREC_LINE) < BOOTREC_LINE && mapple_bootrec_hash(rec.cmdline) == rec.line_hash;
+		    strnlen(rec.cmdline, BOOTREC_LINE) < BOOTREC_LINE && mios_bootrec_hash(rec.cmdline) == rec.line_hash;
 		if (!ok) {
 			error = ENOENT;
 			goto out;
@@ -729,7 +729,7 @@ mtk_ufs_bootfile(bool write, uint64_t base, char *cmdline, size_t len)
 	rec.base_hash = base;
 	rec.seq = seq;
 	memcpy(rec.cmdline, cmdline, n);
-	rec.line_hash = mapple_bootrec_hash(rec.cmdline);
+	rec.line_hash = mios_bootrec_hash(rec.cmdline);
 	bzero(blk, sizeof(blk));
 	memcpy(blk, &rec, sizeof(rec));
 	error = bootrec_write_locked(lba, blk);
@@ -832,13 +832,13 @@ ufs_poll(uint32_t reg, uint32_t mask, uint32_t want, uint32_t us)
  * Between LK and here (tens of seconds) the link may have gone idle: auto-hibernate on, the reference clock released,
  * the link in hibern8. A command then fails with OCS 5 (peer communication failure). Wake it as Linux's ufs-mediatek
  * does on resume: auto-hibernate off, reference clock requested (SiP notification, then the request/ack handshake),
- * and a DME_HIBERNATE_EXIT if the link is in hibern8. Boot-arg mp_ufswake=0 skips it (only the state is printed).
+ * and a DME_HIBERNATE_EXIT if the link is in hibern8. Boot-arg mi_ufswake=0 skips it (only the state is printed).
  */
 static void
 ufs_wake_link(void)
 {
 	uint32_t wake = 1;
-	PE_parse_boot_argn("mp_ufswake", &wake, sizeof(wake));
+	PE_parse_boot_argn("mi_ufswake", &wake, sizeof(wake));
 	ufs_dump("before");
 	if (!wake) {
 		return;
@@ -920,7 +920,7 @@ ufs_dme_get(uint32_t mib, uint32_t sel, uint32_t *val)
 /*
  * The host and the device from the start, as Linux's ufshcd_hba_enable + ufs-mediatek do at probe: host disabled,
  * device reset (SiP, RST_n low 10 us), host enabled, MediaTek's pre-link (UniPro not in low power, TX LCC off, deep
- * stall off), DME_LINKSTARTUP (3 tries). The link comes up in PWM-G1. Boot-arg mp_ufsreinit=0 skips it.
+ * stall off), DME_LINKSTARTUP (3 tries). The link comes up in PWM-G1. Boot-arg mi_ufsreinit=0 skips it.
  */
 static int
 ufs_reinit_link(void)
@@ -1001,9 +1001,9 @@ ufs_raw_upiu(const uint8_t *req, uint8_t *resp)
 
 /*
  * The link from PWM-G1 to high speed, as Linux's ufshcd_change_power_mode does after device init: FAST mode, series B,
- * gear min(boot-arg mp_ufsgear (default 3), the host's and the device's PA_MaxRxHSGear), all connected lanes, the
+ * gear min(boot-arg mi_ufsgear (default 3), the host's and the device's PA_MaxRxHSGear), all connected lanes, the
  * PA_PWRModeUserData / DME_Local* timeouts Linux uses, then PA_PWRMode and the UIC power mode status (UPMCRS 1 =
- * PWR_LOCAL). MediaTek's pre-change for gears below 4: PA_TxHsAdaptType = no adapt. mp_ufsgear=0 stays in PWM-G1.
+ * PWR_LOCAL). MediaTek's pre-change for gears below 4: PA_TxHsAdaptType = no adapt. mi_ufsgear=0 stays in PWM-G1.
  * (devonn, 24 Nov 2026: in PWM-G1 the root read at about 0.8 MB/s and every process waited on page-ins.)
  */
 #define UIC_DME_PEER_GET         0x03
@@ -1026,9 +1026,9 @@ static int
 ufs_hs_mode(void)
 {
 	uint32_t want = 3;
-	PE_parse_boot_argn("mp_ufsgear", &want, sizeof(want));
+	PE_parse_boot_argn("mi_ufsgear", &want, sizeof(want));
 	if (want == 0) {
-		printf("UFS: power mode: PWM-G1 kept (mp_ufsgear=0)\n");
+		printf("UFS: power mode: PWM-G1 kept (mi_ufsgear=0)\n");
 		return 0;
 	}
 	uint32_t txl = 0, rxl = 0, hmax = 0, dmax = 0;
@@ -1134,7 +1134,7 @@ ufs_take_over_host(void)
 {
 	ufs_wake_link();
 	uint32_t reinit = 1;
-	PE_parse_boot_argn("mp_ufsreinit", &reinit, sizeof(reinit));
+	PE_parse_boot_argn("mi_ufsreinit", &reinit, sizeof(reinit));
 	if (reinit) {
 		int e = ufs_reinit_link();
 		if (e) {
@@ -1199,7 +1199,7 @@ mtk_ufs_close(__unused dev_t dev, __unused int flags, __unused int devtype, __un
 }
 
 /*
- * Boot-arg mp_ufstest=<partition block>: read 4 MiB from there four ways (1 MiB commands, 16 KiB, 4 KiB, and 1 MiB
+ * Boot-arg mi_ufstest=<partition block>: read 4 MiB from there four ways (1 MiB commands, 16 KiB, 4 KiB, and 1 MiB
  * again) with the bounce buffer poisoned before each command, and print an FNV-1a hash per MiB and how many 4 KiB
  * blocks still held the poison (data the host never wrote). The host compares the hashes with the image's.
  */
@@ -1216,7 +1216,7 @@ static void
 ufs_selftest(void)
 {
 	uint32_t at = 0;
-	if (!PE_parse_boot_argn("mp_ufstest", &at, sizeof(at)) || at == 0) {
+	if (!PE_parse_boot_argn("mi_ufstest", &at, sizeof(at)) || at == 0) {
 		return;
 	}
 	uint8_t *b = (uint8_t *)(su.dma + DMA_BOUNCE);
@@ -1526,21 +1526,21 @@ mtk_ufs_init(void)
 	char want[64] = "userdata";
 	int error;
 
-	if (SecureDTLookupEntry(NULL, "/mapple-ufs", &node) != kSuccess ||
+	if (SecureDTLookupEntry(NULL, "/mios-ufs", &node) != kSuccess ||
 	    SecureDTGetProperty(node, "reg", (void const **)&reg, &size) != kSuccess ||
 	    size < 2 * sizeof(uintptr_t)) {
-		printf("UFS: no /mapple-ufs node in the device tree\n");
+		printf("UFS: no /mios-ufs node in the device tree\n");
 		return ENXIO;
 	}
-	PE_parse_boot_argn_alias("mp_ufsroot", "ufsroot", want, sizeof(want));
+	PE_parse_boot_argn_alias("mi_ufsroot", "ufsroot", want, sizeof(want));
 	uint32_t rw = 0;
-	PE_parse_boot_argn_alias("mp_ufsrw", "ufsrw", &rw, sizeof(rw));
+	PE_parse_boot_argn_alias("mi_ufsrw", "ufsrw", &rw, sizeof(rw));
 	uint32_t cache = 0, wait = 0;
-	PE_parse_boot_argn_alias("mp_ufscache", "ufscache", &cache, sizeof(cache));
-	PE_parse_boot_argn_alias("mp_ufswait", "ufswait", &wait, sizeof(wait));
+	PE_parse_boot_argn_alias("mi_ufscache", "ufscache", &cache, sizeof(cache));
+	PE_parse_boot_argn_alias("mi_ufswait", "ufswait", &wait, sizeof(wait));
 	su.cache = (cache == 1);
 	su.wait = (wait == 1);
-	PE_parse_boot_argn("mp_ufsstat", &ufs_stat_on, sizeof(ufs_stat_on));
+	PE_parse_boot_argn("mi_ufsstat", &ufs_stat_on, sizeof(ufs_stat_on));
 
 	su.regs = ml_io_map(reg[0], reg[1]);
 	/* A host without 64-bit addressing gets DMA memory below 4 GiB. */
@@ -1557,7 +1557,7 @@ mtk_ufs_init(void)
 	su.dma_pa = ptoa_64(pn);
 	su.secsize = DEV_BSIZE;
 	uint32_t lun_arg = UINT32_MAX;
-	PE_parse_boot_argn_alias("mp_ufslun", "ufslun", &lun_arg, sizeof(lun_arg));
+	PE_parse_boot_argn_alias("mi_ufslun", "ufslun", &lun_arg, sizeof(lun_arg));
 	uint32_t lun_first = lun_arg < 8 ? lun_arg : 0, lun_last = lun_arg < 8 ? lun_arg : 7;
 
 	lck_mtx_lock(&mtk_ufs_lock);
@@ -1604,90 +1604,90 @@ mtk_ufs_init(void)
 	    want, su.lun, su.first_block, su.nblocks * UFS_BLOCK >> 20,
 	    su.writable ? "read-write" : "read-only", su.dma_pa);
 	ufs_selftest();
-	mapple_log_start();
+	mios_log_start();
 	proc_sampler_start();
 	return 0;
 }
 
 /*
- * Persistent console log ("mp_conlog"). Filming the phone screen is the only
+ * Persistent console log ("mi_conlog"). Filming the phone screen is the only
  * other way to see the console, so every character that reaches the
  * console (kernel printf and /dev/console writes of daemons, both through
  * _cnputs) is also kept in a 4 MiB ring, and once the partition is known
  * and writable a thread copies new ring blocks to the 4 MiB + 4 KiB just
- * before the boot-args record's last MiB every mp_ufslogsecs seconds (default
+ * before the boot-args record's last MiB every mi_ufslogsecs seconds (default
  * 10): the end of the installer's log region, behind the HFS volume, which
  * must end before it (checked once; else no log). Device block 0 of that
  * area is a header:
  *   "MAPPLECL" | u32 version 1 | u32 ring size | u64 total bytes written
  *   | u64 flush sequence
  * ring offset of byte n = n % ring size. Read it from a recovery with
- * tools/sweet-log-pull.sh. Disabled with boot-arg mp_conlog=0.
+ * tools/sweet-log-pull.sh. Disabled with boot-arg mi_conlog=0.
  */
-#define MAPPLE_LOG_SIZE          (4u << 20)
-#define MAPPLE_LOG_BLOCKS        (1 + MAPPLE_LOG_SIZE / UFS_BLOCK)
-#define MAPPLE_LOG_SECS          10u
+#define MIOS_LOG_SIZE          (4u << 20)
+#define MIOS_LOG_BLOCKS        (1 + MIOS_LOG_SIZE / UFS_BLOCK)
+#define MIOS_LOG_SECS          10u
 
-static char mapple_log_ring[MAPPLE_LOG_SIZE];
-static uint64_t _Atomic mapple_log_total;
-static int mapple_log_chan;
-static uint32_t mapple_log_secs = MAPPLE_LOG_SECS;
+static char mios_log_ring[MIOS_LOG_SIZE];
+static uint64_t _Atomic mios_log_total;
+static int mios_log_chan;
+static uint32_t mios_log_secs = MIOS_LOG_SECS;
 
 /* Called for all console output, any context: never blocks. */
-void mapple_log_append(const char *c, int size);
+void mios_log_append(const char *c, int size);
 
 void
-mapple_log_append(const char *c, int size)
+mios_log_append(const char *c, int size)
 {
 	if (size <= 0) {
 		return;
 	}
-	uint64_t at = os_atomic_add_orig(&mapple_log_total, (uint64_t)size, relaxed);
+	uint64_t at = os_atomic_add_orig(&mios_log_total, (uint64_t)size, relaxed);
 	for (int i = 0; i < size; i++) {
-		mapple_log_ring[(at + (uint64_t)i) % MAPPLE_LOG_SIZE] = c[i];
+		mios_log_ring[(at + (uint64_t)i) % MIOS_LOG_SIZE] = c[i];
 	}
 }
 
 /*
  * Copy console bytes [*pos, total) (at most max) for live log streaming
- * (mapple_usb.c). A reader that fell more than the ring behind skips ahead.
+ * (mios_usb.c). A reader that fell more than the ring behind skips ahead.
  * Returns the byte count; *pos advances.
  */
-uint32_t mapple_log_copy(uint64_t *pos, char *out, uint32_t max);
+uint32_t mios_log_copy(uint64_t *pos, char *out, uint32_t max);
 
 uint32_t
-mapple_log_copy(uint64_t *pos, char *out, uint32_t max)
+mios_log_copy(uint64_t *pos, char *out, uint32_t max)
 {
-	uint64_t total = os_atomic_load(&mapple_log_total, relaxed);
-	if (total - *pos > MAPPLE_LOG_SIZE) {
-		*pos = total - MAPPLE_LOG_SIZE;
+	uint64_t total = os_atomic_load(&mios_log_total, relaxed);
+	if (total - *pos > MIOS_LOG_SIZE) {
+		*pos = total - MIOS_LOG_SIZE;
 	}
 	uint32_t n = (uint32_t)MIN((uint64_t)max, total - *pos);
 	for (uint32_t i = 0; i < n; i++) {
-		out[i] = mapple_log_ring[(*pos + i) % MAPPLE_LOG_SIZE];
+		out[i] = mios_log_ring[(*pos + i) % MIOS_LOG_SIZE];
 	}
 	*pos += n;
 	return n;
 }
 
-uint64_t mapple_log_position(void);
+uint64_t mios_log_position(void);
 
 uint64_t
-mapple_log_position(void)
+mios_log_position(void)
 {
-	return os_atomic_load(&mapple_log_total, relaxed);
+	return os_atomic_load(&mios_log_total, relaxed);
 }
 
-struct mapple_log_header {
+struct mios_log_header {
 	char magic[8];
 	uint32_t version, size;
 	uint64_t total, seq;
 };
 
 static void
-mapple_log_thread(__unused void *arg, __unused wait_result_t wr)
+mios_log_thread(__unused void *arg, __unused wait_result_t wr)
 {
-	uint64_t base = su.first_block + su.nblocks - BOOTREC_TAIL_BLOCKS - MAPPLE_LOG_BLOCKS;
+	uint64_t base = su.first_block + su.nblocks - BOOTREC_TAIL_BLOCKS - MIOS_LOG_BLOCKS;
 	uint64_t flushed = 0, seq = 0;
 	void *bounce = (void *)(su.dma + DMA_BOUNCE);
 
@@ -1699,31 +1699,31 @@ mapple_log_thread(__unused void *arg, __unused wait_result_t wr)
 		return;
 	}
 	printf("LOG: console log to the %u KiB before the boot-args record (block 0x%llx)\n",
-	    MAPPLE_LOG_BLOCKS * UFS_BLOCK >> 10, base);
+	    MIOS_LOG_BLOCKS * UFS_BLOCK >> 10, base);
 	for (;;) {
-		(void)tsleep(&mapple_log_chan, PZERO, "mp_conlog", hz * (int)mapple_log_secs);
-		uint64_t total = os_atomic_load(&mapple_log_total, relaxed);
+		(void)tsleep(&mios_log_chan, PZERO, "mi_conlog", hz * (int)mios_log_secs);
+		uint64_t total = os_atomic_load(&mios_log_total, relaxed);
 		if (total == flushed) {
 			continue;
 		}
-		uint64_t pos = total - flushed >= MAPPLE_LOG_SIZE ? total - MAPPLE_LOG_SIZE : flushed;
+		uint64_t pos = total - flushed >= MIOS_LOG_SIZE ? total - MIOS_LOG_SIZE : flushed;
 		int error = 0;
 
 		lck_mtx_lock(&mtk_ufs_lock);
 		while (pos < total && !error) {
-			uint32_t off = (uint32_t)(pos % MAPPLE_LOG_SIZE);
+			uint32_t off = (uint32_t)(pos % MIOS_LOG_SIZE);
 			uint32_t blk = off / UFS_BLOCK;
 			uint64_t need = ((uint64_t)off % UFS_BLOCK + (total - pos) + UFS_BLOCK - 1) / UFS_BLOCK;
-			uint32_t n = (uint32_t)MIN(MIN(need, (uint64_t)(MAPPLE_LOG_SIZE / UFS_BLOCK - blk)),
+			uint32_t n = (uint32_t)MIN(MIN(need, (uint64_t)(MIOS_LOG_SIZE / UFS_BLOCK - blk)),
 			    (uint64_t)(BOUNCE_SIZE / UFS_BLOCK));
-			memcpy(bounce, mapple_log_ring + (uint64_t)blk * UFS_BLOCK, n * UFS_BLOCK);
+			memcpy(bounce, mios_log_ring + (uint64_t)blk * UFS_BLOCK, n * UFS_BLOCK);
 			error = ufs_write_blocks(base + 1 + blk, n);
 			pos += (uint64_t)(blk + n) * UFS_BLOCK - off;
 		}
 		if (!error) {
-			struct mapple_log_header h = {
+			struct mios_log_header h = {
 				.magic = { 'M', 'A', 'P', 'P', 'L', 'E', 'C', 'L' },
-				.version = 1, .size = MAPPLE_LOG_SIZE, .total = total, .seq = ++seq,
+				.version = 1, .size = MIOS_LOG_SIZE, .total = total, .seq = ++seq,
 			};
 			bzero(bounce, UFS_BLOCK);
 			memcpy(bounce, &h, sizeof(h));
@@ -1742,20 +1742,20 @@ mapple_log_thread(__unused void *arg, __unused wait_result_t wr)
 }
 
 static void
-mapple_log_start(void)
+mios_log_start(void)
 {
 	uint32_t on = 1;
 	thread_t thread;
 
-	PE_parse_boot_argn_alias("mp_conlog", "sweetlog", &on, sizeof(on));
-	if (!on || !su.writable || su.nblocks < 2 * MAPPLE_LOG_BLOCKS + BOOTREC_TAIL_BLOCKS) {
+	PE_parse_boot_argn_alias("mi_conlog", "sweetlog", &on, sizeof(on));
+	if (!on || !su.writable || su.nblocks < 2 * MIOS_LOG_BLOCKS + BOOTREC_TAIL_BLOCKS) {
 		return;
 	}
-	PE_parse_boot_argn_alias("mp_ufslogsecs", "ufslogsecs", &mapple_log_secs, sizeof(mapple_log_secs));
-	if (mapple_log_secs == 0 || mapple_log_secs > 60) {
-		mapple_log_secs = MAPPLE_LOG_SECS;
+	PE_parse_boot_argn_alias("mi_ufslogsecs", "ufslogsecs", &mios_log_secs, sizeof(mios_log_secs));
+	if (mios_log_secs == 0 || mios_log_secs > 60) {
+		mios_log_secs = MIOS_LOG_SECS;
 	}
-	if (kernel_thread_start(mapple_log_thread, NULL, &thread) == KERN_SUCCESS) {
+	if (kernel_thread_start(mios_log_thread, NULL, &thread) == KERN_SUCCESS) {
 		thread_deallocate(thread);
 	}
 }

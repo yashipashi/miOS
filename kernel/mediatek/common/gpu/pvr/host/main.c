@@ -96,9 +96,9 @@ static void test_guest_page_maps(void *file)
             &in, sizeof(in), &out, sizeof(out));
         CHECK(!e && out.eError == PVRSRV_OK && out.hPMRPtr, "4 KiB guest PMR of %u bytes", sizes[i]);
         if (e || out.eError) continue;
-        struct mapple_pvr_mmap m = {.fd = -1, .offset = (uint64_t)(uintptr_t)out.hPMRPtr << 12,
+        struct mios_pvr_mmap m = {.fd = -1, .offset = (uint64_t)(uintptr_t)out.hPMRPtr << 12,
             .pad = 12, .length = sizes[i], .prot = 3, .flags = 1};
-        e = PVRXnuIoctl(file, MAPPLE_PVR_MMAP, &m);
+        e = PVRXnuIoctl(file, MIOS_PVR_MMAP, &m);
         CHECK(!e && m.addr, "explicit 4 KiB handle unit maps logical size %u", sizes[i]);
         if (!e) {
             volatile uint32_t *words = (volatile uint32_t *)(uintptr_t)m.addr;
@@ -106,13 +106,13 @@ static void test_guest_page_maps(void *file)
             CHECK(!words[0] && !words[last], "guest PMR boundary words zeroed");
             words[0] = 0x1234abcd; words[last] = 0xfeed4321;
             CHECK(words[0] == 0x1234abcd && words[last] == 0xfeed4321, "guest PMR boundary writes independent");
-            struct mapple_pvr_munmap u = {.addr = m.addr, .length = sizes[i]};
-            CHECK(!PVRXnuIoctl(file, MAPPLE_PVR_MUNMAP, &u), "unmap guest PMR");
+            struct mios_pvr_munmap u = {.addr = m.addr, .length = sizes[i]};
+            CHECK(!PVRXnuIoctl(file, MIOS_PVR_MUNMAP, &u), "unmap guest PMR");
         }
         m.addr = 0; m.length = sizes[i] + 1;
-        CHECK(PVRXnuIoctl(file, MAPPLE_PVR_MMAP, &m) != 0, "refuse mapping beyond logical PMR size");
+        CHECK(PVRXnuIoctl(file, MIOS_PVR_MMAP, &m) != 0, "refuse mapping beyond logical PMR size");
         m.length = sizes[i]; m.pad = 13;
-        CHECK(PVRXnuIoctl(file, MAPPLE_PVR_MMAP, &m) != 0, "refuse an unsupported handle page unit");
+        CHECK(PVRXnuIoctl(file, MIOS_PVR_MMAP, &m) != 0, "refuse an unsupported handle page unit");
         PVRSRV_BRIDGE_IN_PMRUNREFUNLOCKPMR unref = {.hPMR = out.hPMRPtr};
         PVRSRV_BRIDGE_OUT_PMRUNREFUNLOCKPMR result = {0};
         e = bridge(file, PVRSRV_BRIDGE_MM, PVRSRV_BRIDGE_MM_PMRUNREFUNLOCKPMR,
@@ -262,10 +262,10 @@ main(int argc, char **argv)
 		CHECK(e == 0 && out.eError == PVRSRV_OK, "MM/PHYSMEMNEWRAMBACKEDPMR 64 KiB -> %d/%s handle %p", e,
 		    PVRSRVGetErrorString(out.eError), out.hPMRPtr);
 		if (out.eError == PVRSRV_OK) {
-			struct mapple_pvr_mmap m = { .fd = -1, .offset = (uint64_t)(uintptr_t)out.hPMRPtr << 14, .length = 65536,
+			struct mios_pvr_mmap m = { .fd = -1, .offset = (uint64_t)(uintptr_t)out.hPMRPtr << 14, .length = 65536,
 			    .prot = 3, .flags = 1 };
-			e = PVRXnuIoctl(f, MAPPLE_PVR_MMAP, &m);
-			CHECK(e == 0 && m.addr != 0, "MAPPLE_PVR_MMAP (0x%lx) -> %d at %llx", (unsigned long)MAPPLE_PVR_MMAP,
+			e = PVRXnuIoctl(f, MIOS_PVR_MMAP, &m);
+			CHECK(e == 0 && m.addr != 0, "MIOS_PVR_MMAP (0x%lx) -> %d at %llx", (unsigned long)MIOS_PVR_MMAP,
 			    e, (unsigned long long)m.addr);
 			if (e == 0) {
 				volatile IMG_UINT32 *p = (volatile IMG_UINT32 *)(uintptr_t)m.addr;
@@ -277,9 +277,9 @@ main(int argc, char **argv)
 				p[0] = 0xc0ffee01;
 				p[16383] = 0x600df00d;
 				CHECK(z == 0 && p[0] == 0xc0ffee01 && p[16383] == 0x600df00d, "mapping zeroed and writable");
-				struct mapple_pvr_munmap u = { .addr = m.addr, .length = 65536 };
-				e = PVRXnuIoctl(f, MAPPLE_PVR_MUNMAP, &u);
-				CHECK(e == 0, "MAPPLE_PVR_MUNMAP (0x%lx) -> %d", (unsigned long)MAPPLE_PVR_MUNMAP, e);
+				struct mios_pvr_munmap u = { .addr = m.addr, .length = 65536 };
+				e = PVRXnuIoctl(f, MIOS_PVR_MUNMAP, &u);
+				CHECK(e == 0, "MIOS_PVR_MUNMAP (0x%lx) -> %d", (unsigned long)MIOS_PVR_MUNMAP, e);
 			}
 			PVRSRV_BRIDGE_IN_PMRUNREFUNLOCKPMR uin = { .hPMR = out.hPMRPtr };
 			PVRSRV_BRIDGE_OUT_PMRUNREFUNLOCKPMR uout = { 0 };

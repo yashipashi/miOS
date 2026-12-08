@@ -1,4 +1,4 @@
-/* mapple: kernel-only <errno.h> for the DDK translation units (values as XNU's). */
+/* mios: kernel-only <errno.h> for the DDK translation units (values as XNU's). */
 #ifndef PVR_XNU_ERRNO_H
 #define PVR_XNU_ERRNO_H
 #define EPERM 1

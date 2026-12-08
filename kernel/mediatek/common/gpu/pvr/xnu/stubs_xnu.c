@@ -1,6 +1,6 @@
 /*
  * pvrsrvkm on XNU: OS services not ported yet. Each returns PVRSRV_ERROR_NOT_SUPPORTED (or the Linux
- * equivalent of "absent") so the bridge calls that need them fail cleanly. See mapple/gpu/powervr/KM-PORT.md,
+ * equivalent of "absent") so the bridge calls that need them fail cleanly. See mios/gpu/powervr/KM-PORT.md,
  * "Remaining work", for what replaces each:
  *   - dma-buf import/export (physmem_dmabuf.h): an XNU fd type wrapping a PMR / an IOSurface;
  *   - native fences (pvr_sync.h): sync_file-like fds and SW timelines on /dev/pvr_sync.

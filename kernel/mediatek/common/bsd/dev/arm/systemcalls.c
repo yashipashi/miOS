@@ -49,15 +49,15 @@ static int      arm_get_syscall_args(uthread_t, struct arm_saved_state *, const 
 #if defined(ARM64_BOARD_CONFIG_MT6781)
 #include <sys/sysctl.h>
 /*
- * kern.mapple_trace_pid: every failing file system call of that process on the console (call, arguments, errno,
+ * kern.mios_trace_pid: every failing file system call of that process on the console (call, arguments, errno,
  * the path when it takes one): what a daemon expects of the file system (APFS-only calls on our HFS+ root).
  */
-static int mapple_trace_pid;
-SYSCTL_INT(_kern, OID_AUTO, mapple_trace_pid, CTLFLAG_RW | CTLFLAG_LOCKED, &mapple_trace_pid, 0,
+static int mios_trace_pid;
+SYSCTL_INT(_kern, OID_AUTO, mios_trace_pid, CTLFLAG_RW | CTLFLAG_LOCKED, &mios_trace_pid, 0,
     "pid whose failing file system calls are logged (0: none)");
 
 static void
-mapple_trace_failed_syscall(proc_t p, int code, const syscall_arg_t *a, int error)
+mios_trace_failed_syscall(proc_t p, int code, const syscall_arg_t *a, int error)
 {
 	static const struct { int code; const char *name; int path; } calls[] = {
 		{ SYS_open, "open", 0 }, { SYS_open_nocancel, "open", 0 }, { SYS_openat, "openat", 1 },
@@ -223,8 +223,8 @@ unix_syscall(
 	error = (*(callp->sy_call))(proc, &uthread->uu_arg[0], &(uthread->uu_rval[0]));
 	AUDIT_SYSCALL_EXIT(code, proc, uthread, error);
 #if defined(ARM64_BOARD_CONFIG_MT6781)
-	if (error != 0 && error != ERESTART && error != EJUSTRETURN && mapple_trace_pid != 0 && pid == mapple_trace_pid) {
-		mapple_trace_failed_syscall(proc, code, &uthread->uu_arg[0], error);
+	if (error != 0 && error != ERESTART && error != EJUSTRETURN && mios_trace_pid != 0 && pid == mios_trace_pid) {
+		mios_trace_failed_syscall(proc, code, &uthread->uu_arg[0], error);
 	}
 #endif
 

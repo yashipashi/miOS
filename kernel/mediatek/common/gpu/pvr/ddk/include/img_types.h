@@ -70,7 +70,7 @@ extern "C" {
 	#include "kernel_types.h"
 #elif defined(__linux__) || defined(__METAG) || defined(__MINGW32__) || \
 	defined(__QNXNTO__) || defined(INTEGRITY_OS) || defined(__riscv) || \
-	defined(PVR_XNU) /* mapple: XNU port */
+	defined(PVR_XNU) /* mios: XNU port */
 	#include <stddef.h>			/* NULL */
 	#include <stdint.h>
 	#include <inttypes.h>		/* intX_t/uintX_t, format specifiers */

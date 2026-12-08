@@ -1,7 +1,7 @@
 /* From HakiOS (github.com/oosexgang/hakios-xnu-kernel, MIT; see NOTICE). */
 /*
- * The realme 8i's battery, published by MapplePowerSource. Boot-arg mp_gauge=1; mp_gauge=2 says every reading in the log, every 2 s
- * instead of every 10; mp_gauge=3 takes the percentage from the voltage alone (the way without Android's number).
+ * The realme 8i's battery, published by MiOSPowerSource. Boot-arg mi_gauge=1; mi_gauge=2 says every reading in the log, every 2 s
+ * instead of every 10; mi_gauge=3 takes the percentage from the voltage alone (the way without Android's number).
  *
  * The percentage is Android's own, carried on by the PMIC's counter of charge:
  *  - Android's gauge is a program, and it leaves the percentage it shows in the PMIC's clock, bits 14:8 of RTC_AL_MTH (0x5aa):
@@ -44,7 +44,7 @@
 
 extern int mtk_pwrap_read(uint32_t addr, uint32_t *value);                          /* iokit/Kernel/arm/MTKPwrap.cpp */
 extern int mtk_pwrap_write_gauge(uint32_t addr, uint32_t mask, uint32_t value);
-int mapple_battery_temp_decic(int32_t *out);
+int mios_battery_temp_decic(int32_t *out);
 
 #define MT6358_RTC_AL_MTH       0x05aa          /* bits 14:8: the percentage Android's gauge shows */
 #define MT6358_CHR_CON0         0x0a88
@@ -75,7 +75,7 @@ struct mtkbatt_state {
 	int status;
 };
 
-static LCK_GRP_DECLARE(mtkbatt_grp, "mp_gauge");
+static LCK_GRP_DECLARE(mtkbatt_grp, "mi_gauge");
 static LCK_MTX_DECLARE(mtkbatt_lock, &mtkbatt_grp);
 static LCK_MTX_DECLARE(auxadc_lock, &mtkbatt_grp);
 static struct mtkbatt_state mtkbatt_last;
@@ -133,7 +133,7 @@ auxadc_convert(unsigned ch, uint32_t reg, uint16_t bits, const char *name)
 	}
 	if (!said[ch]) {
 		said[ch] = true;
-		printf("mp_gauge: no conversion of %s in 50 ms after the request (%#x: %#x): no reading is given\n", name, reg, raw);
+		printf("mi_gauge: no conversion of %s in 50 ms after the request (%#x: %#x): no reading is given\n", name, reg, raw);
 	}
 	return -1;
 }
@@ -188,7 +188,7 @@ gauge_latch(int16_t *current, uint32_t *charge)
 
 			said = true;
 			(void)pmic_read(MT6358_FGADC_CON0, &con0);
-			printf("mp_gauge: the fuel gauge does not latch (FGADC_CON0 %#x, CON1 %#x): no current\n", con0, got);
+			printf("mi_gauge: the fuel gauge does not latch (FGADC_CON0 %#x, CON1 %#x): no current\n", con0, got);
 		}
 		return false;
 	}
@@ -230,10 +230,10 @@ mtkbatt_thread(__unused void *arg, __unused wait_result_t wr)
 	bool counted = false, apart_said = false, temp;
 	int32_t temp_counts, temp_decic = 0;
 
-	PE_parse_boot_argn_alias("mp_gauge", "mtkbatt", &level, sizeof(level));
+	PE_parse_boot_argn_alias("mi_gauge", "mtkbatt", &level, sizeof(level));
 	delay_for_interval(20000, NSEC_PER_MSEC);      /* MTKPwrap is up by then */
 	temp = bat_temp(0, &temp_counts, &temp_decic);
-	printf("mp_gauge: at the start, ");
+	printf("mi_gauge: at the start, ");
 	say_temp(temp, temp_counts, temp_decic);
 	printf("\n");
 	if (pmic_read(MT6358_RTC_AL_MTH, &rtc) && ((rtc >> 8) & 0x7f) >= 1 && ((rtc >> 8) & 0x7f) <= 100) {
@@ -262,7 +262,7 @@ mtkbatt_thread(__unused void *arg, __unused wait_result_t wr)
 		}
 		mv = (int32_t)((int64_t)(sum / good) * COUNT_NV / 1000000);
 		if (mv < 2500 || mv > 4700) {
-			printf("mp_gauge: BATADC %d counts would be %d mV: not a cell's voltage, not given\n", sum / good, mv);
+			printf("mi_gauge: BATADC %d counts would be %d mV: not a cell's voltage, not given\n", sum / good, mv);
 			continue;
 		}
 		charger = pmic_read(MT6358_CHR_CON0, &chr) && (chr & CHR_CON0_CHRDET);
@@ -279,7 +279,7 @@ mtkbatt_thread(__unused void *arg, __unused wait_result_t wr)
 			if (!counted) {
 				counted = true;
 				start_charge = charge;
-				printf("mp_gauge: Android left %d%% (RTC_AL_MTH %#x); the charge is counted from %#x\n", start_hundredths / 100, rtc, charge);
+				printf("mi_gauge: Android left %d%% (RTC_AL_MTH %#x); the charge is counted from %#x\n", start_hundredths / 100, rtc, charge);
 			}
 			/* hundredths of a percent: counts x pAh / (uAh x 100) */
 			by_charge = start_hundredths + (int32_t)((int64_t)(int32_t)(charge - start_charge) * CAR_COUNT_PAH / ((int64_t)CELL_UAH * 100));
@@ -287,14 +287,14 @@ mtkbatt_thread(__unused void *arg, __unused wait_result_t wr)
 			if (by_charge - by_voltage > APART_HUNDREDTHS || by_voltage - by_charge > APART_HUNDREDTHS) {
 				if (!apart_said) {
 					apart_said = true;
-					printf("mp_gauge: %d%% by the charge and %d%% by the voltage (%d mV at rest): the voltage is believed from here\n",
+					printf("mi_gauge: %d%% by the charge and %d%% by the voltage (%d mV at rest): the voltage is believed from here\n",
 					    by_charge / 100, by_voltage / 100, kept_mv);
 				}
 				start_hundredths = -1;
 				by_charge = -1;
 			}
 		} else if (!counted && !apart_said && looks == 0) {
-			printf("mp_gauge: the percentage is by the voltage alone (RTC_AL_MTH %#x, %s, mp_gauge=%u)\n", rtc,
+			printf("mi_gauge: the percentage is by the voltage alone (RTC_AL_MTH %#x, %s, mi_gauge=%u)\n", rtc,
 			    current ? "the gauge answers" : "no gauge", level);
 		}
 		b.percent_hundredths = by_charge >= 0 ? by_charge : by_voltage;
@@ -319,7 +319,7 @@ mtkbatt_thread(__unused void *arg, __unused wait_result_t wr)
 		mtkbatt_have = true;
 		lck_mtx_unlock(&mtkbatt_lock);
 		if (level >= 2 || (looks % 30) == 0) {
-			printf("mp_gauge: %d.%02d%% (%s), BATADC %d counts (%d..%d of %d) = %d mV, charger %s (CHR_CON0 %#x), status %d",
+			printf("mi_gauge: %d.%02d%% (%s), BATADC %d counts (%d..%d of %d) = %d mV, charger %s (CHR_CON0 %#x), status %d",
 			    b.percent_hundredths / 100, b.percent_hundredths % 100, by_charge >= 0 ? "by the charge" : "by the voltage",
 			    sum / good, low, high, good, mv, charger ? "in" : "out", chr, b.status);
 			if (current) {
@@ -335,7 +335,7 @@ mtkbatt_thread(__unused void *arg, __unused wait_result_t wr)
 	}
 }
 
-/* MapplePowerSource.cpp: the last reading, false before the first one; *temp says whether *temp_decic is one */
+/* MiOSPowerSource.cpp: the last reading, false before the first one; *temp says whether *temp_decic is one */
 bool
 mt6358_gauge_read(int32_t *percent_hundredths, int32_t *mv, int32_t *ma, bool *external, bool *current, int *status,
     int32_t *temp_decic, bool *temp)
@@ -366,7 +366,7 @@ mt6358_gauge_read(int32_t *percent_hundredths, int32_t *mv, int32_t *ma, bool *e
  * up to about 55 ms.
  */
 int
-mapple_battery_temp_decic(int32_t *out)
+mios_battery_temp_decic(int32_t *out)
 {
 	int32_t ma = 0, counts;
 
@@ -378,14 +378,14 @@ mapple_battery_temp_decic(int32_t *out)
 	return bat_temp(ma, &counts, out) ? 0 : -1;
 }
 
-/* MapplePowerSource.cpp: true if mp_gauge= asks for it and its thread runs */
+/* MiOSPowerSource.cpp: true if mi_gauge= asks for it and its thread runs */
 bool
 mt6358_gauge_init(void)
 {
 	uint32_t level = 0;
 	thread_t thread;
 
-	if (!PE_parse_boot_argn_alias("mp_gauge", "mtkbatt", &level, sizeof(level)) || level < 1) {
+	if (!PE_parse_boot_argn_alias("mi_gauge", "mtkbatt", &level, sizeof(level)) || level < 1) {
 		return false;
 	}
 	if (kernel_thread_start(mtkbatt_thread, NULL, &thread) != KERN_SUCCESS) {

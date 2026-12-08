@@ -23,7 +23,7 @@ $(OUT)/pvrkm_host: $(OBJS)
 	$(CC) $(if $(SAN),-fsanitize=$(SAN)) $^ -o $@ -lpthread
 test: $(OUT)/pvrkm_host
 	$(OUT)/pvrkm_host
-$(OUT)/test-native-checkpoints.o: ../../../../../../mapple/gpu/powervr/test-native-checkpoints.c | $(OUT)
+$(OUT)/test-native-checkpoints.o: ../../../../../../mios/gpu/powervr/test-native-checkpoints.c | $(OUT)
 	$(CC) $(CFLAGS) -c $< -o $@
 # The replay supplies the firmware-owned checkpoint words and includes the
 # actual pvr_native_sync callbacks. Keep the project's normal fd backend.

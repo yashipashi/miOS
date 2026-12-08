@@ -2566,7 +2566,7 @@ pmap_virtual_region(
  */
 
 #if defined(ARM64_BOARD_CONFIG_MT6781)
-extern pmap_paddr_t mapple_hole_skip(pmap_paddr_t pa);
+extern pmap_paddr_t mios_hole_skip(pmap_paddr_t pa);
 #endif
 
 static unsigned int avail_page_count = 0;
@@ -2638,7 +2638,7 @@ pmap_next_page_hi(
 	if (need_ram_ranges_init) {
 		initialize_ram_ranges();
 	}
-	pmap_paddr_t next = MIN(mapple_hole_skip(first_avail), avail_end);
+	pmap_paddr_t next = MIN(mios_hole_skip(first_avail), avail_end);
 	avail_page_count -= MIN(avail_page_count, (unsigned int)atop(next - first_avail));
 	first_avail = next;
 #endif

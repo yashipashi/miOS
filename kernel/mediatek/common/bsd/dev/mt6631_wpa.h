@@ -1,4 +1,4 @@
-/* Open Mapple: WPA2-PSK supplicant (bsd/dev/mt6631_wpa.c), used by bsd/dev/mt6631_wifi.c. */
+/* miOS: WPA2-PSK supplicant (bsd/dev/mt6631_wpa.c), used by bsd/dev/mt6631_wifi.c. */
 #ifndef _MT6631_WPA_H_
 #define _MT6631_WPA_H_
 

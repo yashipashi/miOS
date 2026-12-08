@@ -1,4 +1,4 @@
-/* mapple: kernel-only <limits.h> for the DDK translation units (LP64). */
+/* mios: kernel-only <limits.h> for the DDK translation units (LP64). */
 #ifndef PVR_XNU_LIMITS_H
 #define PVR_XNU_LIMITS_H
 #define CHAR_BIT   8

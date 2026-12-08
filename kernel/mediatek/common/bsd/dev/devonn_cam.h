@@ -1,6 +1,6 @@
 /*
  * devonn's four camera sensors as data (bsd/dev/devonn_cam.c; host test tools/devonn_cam_test.c). Facts and their
- * sources: mapple/research/devonn-camera-sensors.md (Motorola's camera overlay and the stock imgsensor_isp6s.ko's
+ * sources: mios/research/devonn-camera-sensors.md (Motorola's camera overlay and the stock imgsensor_isp6s.ko's
  * sensor_power_sequence, .data+0xa58). Every rail is a fixed regulator behind a GPIO (no LDO chip, no PMIC LDO).
  * Pure C: no kernel headers.
  */

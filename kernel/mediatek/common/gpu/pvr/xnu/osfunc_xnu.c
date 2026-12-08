@@ -746,7 +746,7 @@ void OSPanic(void)
 }
 void OSDumpVersionInfo(DUMPDEBUG_PRINTF_FUNC *pfnDumpDebugPrintf, void *pvDumpDebugFile)
 {
-	PVR_DUMPDEBUG_LOG("OS kernel info: XNU (mapple), devonn MT6855");
+	PVR_DUMPDEBUG_LOG("OS kernel info: XNU (mios), devonn MT6855");
 }
 
 /* Called once from PVRSRVCommonDriverInit. */

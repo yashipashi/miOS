@@ -260,11 +260,11 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 	#endif
 #endif /* UNDER_WDDM */
 #else
-	#if (defined(__linux__) || defined(__QNXNTO__) || defined(PVR_XNU) /* mapple */) && defined(__KERNEL__)
+	#if (defined(__linux__) || defined(__QNXNTO__) || defined(PVR_XNU) /* mios */) && defined(__KERNEL__)
 		#define IMG_INTERNAL
 		#define IMG_EXPORT
 		#define IMG_CALLCONV
-	#elif defined(__linux__) || defined(__METAG) || defined(__mips) || defined(__QNXNTO__) || defined(__riscv) || defined(PVR_XNU) /* Mapple user-space client */
+	#elif defined(__linux__) || defined(__METAG) || defined(__mips) || defined(__QNXNTO__) || defined(__riscv) || defined(PVR_XNU) /* MiOS user-space client */
 		#define IMG_CALLCONV
 		#define C_CALLCONV
 

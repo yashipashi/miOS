@@ -1,0 +1,10 @@
+#!/bin/bash
+# job ids restart each boot: only the log written since this call is searched
+# pr PROGRAM ARGS... : run via miosd, wait for exit (max ${T:-60}s), print its output
+D=$(dirname "$0")/run
+L=~/mios/evidence/claude-sensor12.log
+n=$(wc -c < $D/out); m=$(wc -c < $L); echo "run $*" > $D/fifo
+for i in $(seq 1 20); do sleep 0.5; id=$(tail -c +$((n+1)) $D/out | grep -o 'miosd: [0-9]* queued' | awk '{print $2}'); [ -n "$id" ] && break; done
+[ -z "$id" ] && { tail -c +$((n+1)) $D/out; exit 1; }
+for i in $(seq 1 $((${T:-60}*2))); do tail -c +$((m+1)) $L | grep -aq "\] \[$id\] \(exit\|signal\)" && break; sleep 0.5; done
+tail -c +$((m+1)) $L | grep -a "\] \[$id\] " | sed "s/^\[[0-9:.]*\] \[$id\] //"

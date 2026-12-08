@@ -1,0 +1,3 @@
+libhybris upstream: https://github.com/libhybris/libhybris commit 7079712a42ea2754adf747e70c6cc75764c8596e (2026-06-24).
+Imported subset: hybris/common (q linker, hooks, logging, wrappers), include, properties, libsync, hardware, vulkan.
+Licences: Apache-2.0 (hybris code), BSD (bionic linker in common/q). Local changes are marked "mios:" and listed in ../DESIGN.md.

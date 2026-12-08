@@ -1,1 +1,1 @@
-mapple/envsetup.sh
+mios/envsetup.sh

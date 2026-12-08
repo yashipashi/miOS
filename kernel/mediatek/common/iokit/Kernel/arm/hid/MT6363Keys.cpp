@@ -1,7 +1,7 @@
 /*
  * MT6855 (devonn): the MT6363 PMIC's key inputs (PWRKEY = side power button, HOMEKEY = volume down; stock DT
  * mt6363keys: power linux,keycodes 0x74 KEY_POWER, home 0x72 KEY_VOLUMEDOWN) as an HID button service.
- * Matches /arm-io/spmi/mt6363-keys ("mediatek,mt6363-keys"), a MappleDTNub child of MTKSpmi (../MTKSpmi.cpp).
+ * Matches /arm-io/spmi/mt6363-keys ("mediatek,mt6363-keys"), a MiOSDTNub child of MTKSpmi (../MTKSpmi.cpp).
  *
  * Polled: TOPSTATUS (MT6363 0x1e) is read over SPMI every "poll-ms" (default 30 ms) on this service's work loop;
  * a key is down while its debounced bit is 0. The bits come from the ADT ("key-bits" = <pwrkey_bit homekey_bit>,

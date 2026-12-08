@@ -95,7 +95,7 @@ static struct {
 	uint32_t addr;                  /* network order */
 } dp;
 
-static LCK_GRP_DECLARE(dp_grp, "mp_dpmaif");
+static LCK_GRP_DECLARE(dp_grp, "mi_dpmaif");
 static LCK_MTX_DECLARE(dp_lock, &dp_grp);
 static LCK_MTX_DECLARE(pdp_config_lock, &dp_grp);
 
@@ -732,8 +732,8 @@ pdp_attach(void)
 	init.ver = IFNET_INIT_CURRENT_VERSION;
 	init.len = sizeof(init);
 	init.flags = IFNET_INIT_LEGACY | IFNET_INIT_NX_NOAUTO;
-	init.uniqueid = "mapple-ccmni0";
-	init.uniqueid_len = sizeof("mapple-ccmni0") - 1;
+	init.uniqueid = "mios-ccmni0";
+	init.uniqueid_len = sizeof("mios-ccmni0") - 1;
 	init.name = "pdp_ip";
 	init.unit = 0;
 	init.family = IFNET_FAMILY_CELLULAR;
@@ -1143,7 +1143,7 @@ dp_ping(uint32_t dst, int count)
 		p[24] = 0x6d;
 		p[25] = 0x70;
 		p[27] = (uint8_t)k;
-		memcpy(p + 28, "mapple ccmni ping", 17);
+		memcpy(p + 28, "mios ccmni ping", 17);
 		c = ip_sum(p + 20, sizeof(p) - 20);
 		p[22] = (uint8_t)(c >> 8);
 		p[23] = (uint8_t)c;
@@ -1184,7 +1184,7 @@ ccmni_link(const char *args)
 		args++;
 	}
 	if (md_mode < 2) {
-		OUT("md data: needs mp_md=2\n");
+		OUT("md data: needs mi_md=2\n");
 		return;
 	}
 	if (strncmp(args, "start", 5) == 0) {
@@ -1603,7 +1603,7 @@ static volatile bool mw_done;
 static uint8_t mw_payload[8192];
 static uint32_t mw_plen;
 static bool mipc_opened;
-static LCK_GRP_DECLARE(mipc_grp, "mp_mipc");
+static LCK_GRP_DECLARE(mipc_grp, "mi_mipc");
 static LCK_MTX_DECLARE(mipc_lock, &mipc_grp);
 static uint8_t mipc_last_call = 0xff;
 
@@ -1687,7 +1687,7 @@ mipc_open(void)
 	if (e) {
 		return e;
 	}
-	e = mipc_xfer(mipc_out, mipc_open_req(&b, mipc_txid++, "mapple"), 3000);
+	e = mipc_xfer(mipc_out, mipc_open_req(&b, mipc_txid++, "mios"), 3000);
 	if (!e && mipc_u32(mw_payload, mw_plen, MIPC_T_RESULT, &res) && res == 0) {
 		mipc_opened = true;
 		return 0;
@@ -1760,7 +1760,7 @@ mipc_link(const char *args)
 		args++;
 	}
 	if (md_mode < 2) {
-		OUT("md mipc: needs mp_md=2\n");
+		OUT("md mipc: needs mi_md=2\n");
 		return;
 	}
 	if (strncmp(args, "slot ", 5) == 0) {

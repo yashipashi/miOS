@@ -83,7 +83,7 @@ class AppleOLYHAL : public IOService {
 };
 OSDefineMetaClassAndStructors(AppleOLYHAL, IOService);
 
-static MT6631WLANInterface *gMappleWLANInterface;
+static MT6631WLANInterface *gMiOSWLANInterface;
 
 static void
 setNumber(IOService *s, const char *key, uint32_t v)
@@ -99,9 +99,9 @@ bool
 MT6631WLAN::start(IOService *provider)
 {
 	uint32_t enable = 1;
-	PE_parse_boot_argn_alias("mp_wlan", "vivawlan", &enable, sizeof(enable));
+	PE_parse_boot_argn_alias("mi_wlan", "vivawlan", &enable, sizeof(enable));
 	if (enable == 0) {
-		IOLog("WLAN: off (mp_wlan=0)\n");
+		IOLog("WLAN: off (mi_wlan=0)\n");
 		return false;
 	}
 	/*
@@ -152,7 +152,7 @@ MT6631WLAN::start(IOService *provider)
 	}
 	registerService();
 	ifc->registerService();
-	gMappleWLANInterface = ifc;
+	gMiOSWLANInterface = ifc;
 	IOLog("WLAN: IO80211Controller + en0 interface registered\n");
 
 	OSData *vendor = OSDynamicCast(OSData, provider->getProperty("wifi-vendor"));
@@ -172,8 +172,8 @@ MT6631WLAN::start(IOService *provider)
 extern "C" void
 mt6631_wlan_registry_link(bool up)
 {
-	if (gMappleWLANInterface != NULL) {
-		setNumber(gMappleWLANInterface, "IOLinkStatus", up ? 3 : 1);     /* kIONetworkLinkValid | Active */
+	if (gMiOSWLANInterface != NULL) {
+		setNumber(gMiOSWLANInterface, "IOLinkStatus", up ? 3 : 1);     /* kIONetworkLinkValid | Active */
 	}
 }
 

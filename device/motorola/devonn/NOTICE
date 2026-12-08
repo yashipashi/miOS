@@ -1,8 +1,8 @@
-xnu_device_motorola_devonn -- the moto g power 5G - 2023 (devonn, XT2311-3, MediaTek MT6855) for Open Mapple
+xnu_device_motorola_devonn -- the moto g power 5G - 2023 (devonn, XT2311-3, MediaTek MT6855) for miOS
 
 Licence: MIT (LICENSE), for everything in this repository.
 
-Laid out as Open Mapple's xnu_device_realme_spaced (device.conf, adt.py, configs/). No third-party code is copied.
+Laid out as miOS's xnu_device_realme_spaced (device.conf, adt.py, configs/). No third-party code is copied.
 The values in device.conf and adt.py were read from:
   - Motorola's open kernel source for this phone (github.com/MotorolaMobilityLLC/kernel-mtk, branch
     android-14-release-u1tos34.1-157-5-13: arch/arm64/boot/dts/mediatek/mt6855.dts and the devonn PVT overlay) --

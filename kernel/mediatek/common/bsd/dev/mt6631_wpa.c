@@ -1,5 +1,5 @@
 /*
- * Open Mapple: WPA2-PSK (CCMP) supplicant in the kernel, for the WiFi driver (bsd/dev/mt6631_wifi.c).
+ * miOS: WPA2-PSK (CCMP) supplicant in the kernel, for the WiFi driver (bsd/dev/mt6631_wifi.c).
  *
  * iOS hands the PMK to the driver in APPLE80211_IOC_ASSOCIATE (wifid computes it), so the 4-way and group handshakes
  * run here, as on Apple's own chips (their firmware or driver does them). IEEE 802.11-2016 12.7:

@@ -359,7 +359,7 @@ PVRSRV_ERROR PVRSRVRGXTDMGetSharedMemoryKM(
 {
 	PVRSRVTQAcquireShaders(psDeviceNode, ppsCLIPMRMem, ppsUSCPMRMem);
 
-	/* mapple: the TQ shaders are loaded by RGXInit; without it (XNU connect-only mode) the PMRs are NULL and
+	/* mios: the TQ shaders are loaded by RGXInit; without it (XNU connect-only mode) the PMRs are NULL and
 	 * handing them out crashes the next bridge call (PMRMakeLocalImportHandle). Fail cleanly instead. */
 	if (*ppsCLIPMRMem == NULL || *ppsUSCPMRMem == NULL)
 	{

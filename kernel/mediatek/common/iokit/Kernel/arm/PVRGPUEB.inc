@@ -252,7 +252,7 @@ static bool gpueb_initial_opp(void)
      * PVRKM reads the platform clock. Firmware applies its own DVFS limits and
      * voltage sequencing; no raw PLL/PMIC writes or fixed-frequency override. */
     int32_t opp = -1;
-    if (!PE_parse_boot_argn("mp_pvr_opp", &opp, sizeof(opp))) return true;
+    if (!PE_parse_boot_argn("mi_pvr_opp", &opp, sizeof(opp))) return true;
     auto &dev = gpueb_td;
     gpueb_frequency_status before = {}, after = {};
     gpueb_freq_target_message request = {}, reply = {};
@@ -404,7 +404,7 @@ static void gpueb_start_thread(void *arg, wait_result_t)
     gpueb_mailbox box = {};
     gpueb_init_message assignment = {};
     uint32_t mode = 0;
-    PE_parse_boot_argn("mp_gpueb", &mode, sizeof(mode));
+    PE_parse_boot_argn("mi_gpueb", &mode, sizeof(mode));
     bool retained = false;
     if (!gpueb_boot_resources(resources) || !gpueb_map_mailbox(resources, box)) {
         IOLog("GPUEB: missing or invalid LK resource assignment\n");

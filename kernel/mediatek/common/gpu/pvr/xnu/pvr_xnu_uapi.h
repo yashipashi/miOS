@@ -12,13 +12,13 @@
  *     Linux 0x00005705 PVR_SYNC_IOC_FORCE_SW_ONLY  -> BSD 0x20005705 (BSD _IO sets IOC_VOID)
  * The kernel also accepts the Linux numbers where XNU's generic ioctl code can carry them (the _IO one).
  *
- * Interface agreed with android-compat: mapple/gpu/android-compat/DEVICE-INTERFACE.md (clone nodes: one services
- * connection per open; BSD encodings below; mmap through MAPPLE_PVR_MMAP because XNU refuses mmap(2) on
+ * Interface agreed with android-compat: mios/gpu/android-compat/DEVICE-INTERFACE.md (clone nodes: one services
+ * connection per open; BSD encodings below; mmap through MIOS_PVR_MMAP because XNU refuses mmap(2) on
  * character devices).
  *
- * MAPPLE_PVR_MMAP with fd == -1 maps the PMR whose handle is offset >> the explicit
+ * MIOS_PVR_MMAP with fd == -1 maps the PMR whose handle is offset >> the explicit
  * client page shift in `pad` (12 or 14). A zero field preserves the legacy native-page
- * encoding. The Android compatibility layer reads kern.mapple_pvr_guest_page_shift;
+ * encoding. The Android compatibility layer reads kern.mios_pvr_guest_page_shift;
  * native VM and backing allocations remain 16 KiB even for a 4 KiB guest model.
  * fd >= 0 (dma-buf) is not supported yet (ENOTSUP). Mappings are also released on close.
  */
@@ -56,7 +56,7 @@ struct pvr_xnu_srvkm_cmd {
 	uint32_t in_data_size;
 	uint32_t out_data_size;
 };
-struct mapple_pvr_mmap {
+struct mios_pvr_mmap {
 	int32_t fd;             /* in: -1 = PMR of this connection at `offset`; else a dma-buf fd */
 	uint32_t prot;          /* in: PROT_READ 1 | PROT_WRITE 2 */
 	uint32_t flags;         /* in: Linux MAP_SHARED 0x01 / MAP_PRIVATE 0x02 / MAP_FIXED 0x10 */
@@ -65,69 +65,69 @@ struct mapple_pvr_mmap {
 	uint64_t length;        /* in: logical bytes; authenticated backing maps whole native pages */
 	uint64_t addr;          /* in: hint, or the exact address with MAP_FIXED; out: mapped address */
 };
-struct mapple_pvr_munmap {
+struct mios_pvr_munmap {
 	uint64_t addr;
 	uint64_t length;
 };
-#define MAPPLE_PVR_MAP_FIXED 0x10
+#define MIOS_PVR_MAP_FIXED 0x10
 
 /* Exports the whole retained IOSurface allocation, including all its planes. */
-struct mapple_pvr_iosurface_fd {
+struct mios_pvr_iosurface_fd {
 	uint32_t surface_id;
 	uint32_t plane;        /* reserved: zero; texture plane offsets are within this allocation */
 	int32_t fd;
 	uint32_t flags;        /* reserved: zero */
 };
-#define MAPPLE_PVR_IOSURFACE_FD _IOWR('d', 0x43, struct mapple_pvr_iosurface_fd)
-struct mapple_pvr_shared_caps {
+#define MIOS_PVR_IOSURFACE_FD _IOWR('d', 0x43, struct mios_pvr_iosurface_fd)
+struct mios_pvr_shared_caps {
 	uint32_t version;
 	uint32_t features;
 };
-#define MAPPLE_PVR_SHARED_IMPORT 1u
-#define MAPPLE_PVR_SHARED_CAPS _IOR('d', 0x44, struct mapple_pvr_shared_caps)
+#define MIOS_PVR_SHARED_IMPORT 1u
+#define MIOS_PVR_SHARED_CAPS _IOR('d', 0x44, struct mios_pvr_shared_caps)
 
 /* One producer promise per render-node fd. BEGIN waits for prior producers and
  * publishes a pending promise before commit returns. SEAL captures this process's
  * already-submitted hardware fences, before delivering Metal's scheduled handlers.
  * Closing an unsealed fd also captures; it never signals unfinished GPU work. */
-#define MAPPLE_PVR_SURFACE_MAX 128
-struct mapple_pvr_surface_begin {
+#define MIOS_PVR_SURFACE_MAX 128
+struct mios_pvr_surface_begin {
 	uint32_t count;
 	uint32_t flags; /* zero */
-	uint32_t ids[MAPPLE_PVR_SURFACE_MAX];
+	uint32_t ids[MIOS_PVR_SURFACE_MAX];
 };
-#define MAPPLE_PVR_SURFACE_BEGIN _IOW('d', 0x45, struct mapple_pvr_surface_begin)
-#define MAPPLE_PVR_SURFACE_SEAL _IO('d', 0x46)
-#define MAPPLE_PVR_SURFACE_SYNC 2u
+#define MIOS_PVR_SURFACE_BEGIN _IOW('d', 0x45, struct mios_pvr_surface_begin)
+#define MIOS_PVR_SURFACE_SEAL _IO('d', 0x46)
+#define MIOS_PVR_SURFACE_SYNC 2u
 /* Publish Metal discovery only after the actual firmware has initialized. */
-#define MAPPLE_PVR_METAL_PUBLISH _IO('d', 0x47)
+#define MIOS_PVR_METAL_PUBLISH _IO('d', 0x47)
 
 /* Retain only the calling task's page-aligned mapped memory. No physical address is accepted.
  * READ_ONLY pins readable pages without requiring CPU write access and forbids GPU writes. */
-struct mapple_pvr_user_memory_fd {
+struct mios_pvr_user_memory_fd {
     uint64_t address;
     uint64_t length;
     uint32_t flags;
     int32_t fd;
 };
-#define MAPPLE_PVR_USER_READ_ONLY 1u
-#define MAPPLE_PVR_USER_MEMORY_FD _IOWR('d', 0x48, struct mapple_pvr_user_memory_fd)
-#define MAPPLE_PVR_USER_MEMORY_IMPORT 4u
+#define MIOS_PVR_USER_READ_ONLY 1u
+#define MIOS_PVR_USER_MEMORY_FD _IOWR('d', 0x48, struct mios_pvr_user_memory_fd)
+#define MIOS_PVR_USER_MEMORY_IMPORT 4u
 /* GPU work of the caller's that wrote these IOSurfaces (ids as for SURFACE_BEGIN, flags zero) has completed: each
  * surface's seed moves, as an IOSurfaceUnlock after a write lock moves it, so readers that copy a surface into
  * an image of their own copy it again. Never waits. */
-#define MAPPLE_PVR_SURFACE_WRITTEN_CAP 8u
-#define MAPPLE_PVR_SURFACE_WRITTEN _IOW('d', 0x4a, struct mapple_pvr_surface_begin)
+#define MIOS_PVR_SURFACE_WRITTEN_CAP 8u
+#define MIOS_PVR_SURFACE_WRITTEN _IOW('d', 0x4a, struct mios_pvr_surface_begin)
 
 /* Explicit cache ownership for retained host pages: before device access, or after completion. */
-struct mapple_pvr_user_memory_sync { int32_t fd; uint32_t after; };
-#define MAPPLE_PVR_USER_MEMORY_SYNC _IOW('d', 0x49, struct mapple_pvr_user_memory_sync)
+struct mios_pvr_user_memory_sync { int32_t fd; uint32_t after; };
+#define MIOS_PVR_USER_MEMORY_SYNC _IOW('d', 0x49, struct mios_pvr_user_memory_sync)
 
 #define PVR_XNU_DRM_IOCTL_VERSION       _IOWR('d', 0x00, struct pvr_xnu_drm_version)      /* 0xc0406400 */
 #define PVR_XNU_DRM_IOCTL_SET_VERSION   _IOWR('d', 0x07, struct pvr_xnu_drm_set_version)  /* 0xc0106407 */
 #define PVR_XNU_DRM_IOCTL_SRVKM_CMD     _IOWR('d', 0x40, struct pvr_xnu_srvkm_cmd)        /* 0xc0206440 */
-#define MAPPLE_PVR_MMAP                 _IOWR('d', 0x41, struct mapple_pvr_mmap)          /* 0xc0286441 */
-#define MAPPLE_PVR_MUNMAP               _IOW('d', 0x42, struct mapple_pvr_munmap)         /* 0x80106442 */
+#define MIOS_PVR_MMAP                 _IOWR('d', 0x41, struct mios_pvr_mmap)          /* 0xc0286441 */
+#define MIOS_PVR_MUNMAP               _IOW('d', 0x42, struct mios_pvr_munmap)         /* 0x80106442 */
 
 /* /dev/pvr_sync ('W'), BSD encodings */
 struct pvr_xnu_sync_rename {

@@ -1,6 +1,6 @@
 /*
  * MT6781: MediaTek external interrupt controller (EINT, 0x1000b000)
- * as an IOKit interrupt controller cascaded under the GIC (MappleGIC.cpp).
+ * as an IOKit interrupt controller cascaded under the GIC (MiOSGIC.cpp).
  * Matches /arm-io/eint ("mediatek,mt6781-eint"); its own interrupt is GIC
  * SPI 186 (level high), taken in primary interrupt context.
  *

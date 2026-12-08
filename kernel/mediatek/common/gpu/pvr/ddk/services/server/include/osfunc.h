@@ -1313,7 +1313,7 @@ PVRSRV_ERROR OSCopyToUser(void *pvProcess, void __user *pvDest, const void *pvSr
 */ /**************************************************************************/
 PVRSRV_ERROR OSCopyFromUser(void *pvProcess, void *pvDest, const void __user *pvSrc, size_t ui32Bytes);
 
-#if defined(__linux__) || defined(INTEGRITY_OS) || defined(PVR_XNU) /* mapple */
+#if defined(__linux__) || defined(INTEGRITY_OS) || defined(PVR_XNU) /* mios */
 #define OSBridgeCopyFromUser OSCopyFromUser
 #define OSBridgeCopyToUser OSCopyToUser
 #else
@@ -1413,7 +1413,7 @@ int PVRSRVToNativeError(PVRSRV_ERROR e);
 #define OSWRLockAcquireWrite(psLock) ({down_write(psLock); PVRSRV_OK;})
 #define OSWRLockReleaseWrite(psLock) ({up_write(psLock); PVRSRV_OK;})
 
-#elif defined(__linux__) || defined(__QNXNTO__) || defined(INTEGRITY_OS) || defined(PVR_XNU) /* mapple: real RW locks */
+#elif defined(__linux__) || defined(__QNXNTO__) || defined(INTEGRITY_OS) || defined(PVR_XNU) /* mios: real RW locks */
 /* User-mode unit tests use these definitions on Linux */
 
 PVRSRV_ERROR OSWRLockCreate(POSWR_LOCK *ppsLock);

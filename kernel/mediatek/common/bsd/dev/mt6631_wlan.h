@@ -1,5 +1,5 @@
 /*
- * Open Mapple: the WiFi station (bsd/dev/mt6631_wifi.c: CONNSYS, MLME, WPA2) and its Apple80211 face for iOS
+ * miOS: the WiFi station (bsd/dev/mt6631_wifi.c: CONNSYS, MLME, WPA2) and its Apple80211 face for iOS
  * (bsd/dev/mt6631_wlan.c: en0, SIOCGA80211/SIOCSA80211, kern_event, iokit/Kernel/arm/MT6631WLAN.cpp: registry).
  */
 #ifndef _MT6631_WLAN_H_

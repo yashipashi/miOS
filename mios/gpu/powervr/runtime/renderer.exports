@@ -1,0 +1,9 @@
+_OBJC_CLASS_$_MiOSPVRRenderProvider
+_OBJC_METACLASS_$_MiOSPVRRenderProvider
+_mpvr_renderer_open
+_mpvr_renderer_close
+_mpvr_clear_to_surface
+_mpvr_clear_readback
+_mpvr_compute_open
+_mpvr_compute_words
+_mpvr_compute_close

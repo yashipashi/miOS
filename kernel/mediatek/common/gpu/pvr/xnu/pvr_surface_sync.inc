@@ -107,11 +107,11 @@ static void surface_producer_close(void *arg)
 	surface_producer_release(arg);
 }
 
-static int surface_producer_begin(void **out, struct mapple_pvr_surface_begin *request)
+static int surface_producer_begin(void **out, struct mios_pvr_surface_begin *request)
 {
 	if (*out) return X_EBUSY;
-	if (request->flags || !request->count || request->count > MAPPLE_PVR_SURFACE_MAX) return X_EINVAL;
-	void *surfaces[MAPPLE_PVR_SURFACE_MAX] = {0};
+	if (request->flags || !request->count || request->count > MIOS_PVR_SURFACE_MAX) return X_EINVAL;
+	void *surfaces[MIOS_PVR_SURFACE_MAX] = {0};
 	int error = 0;
 	for (unsigned i = 0; i < request->count; ++i) {
 		for (unsigned j = 0; j < i; ++j)

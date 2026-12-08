@@ -1,7 +1,7 @@
 /*
  * The APFS fsctls FileProvider's local storage (FileProvider.framework's fpfs_* calls, LocalStorageFileProvider)
  * issues on its volume, answered on HFS+. Numbers as iOS 16.7.16's FileProvider passes them to ffsctl/fsctl; the
- * names are ours where Apple's are not public. Each answer is behind a bit of the mp_fsfp boot-arg (default
+ * names are ours where Apple's are not public. Each answer is behind a bit of the mi_fsfp boot-arg (default
  * MP_FSFP_DEFAULT, all of them; a clear bit answers ENOTTY). No kernel headers here: tools/hfs_fpfs_test.c checks it on
  * the host.
  */
@@ -38,7 +38,7 @@ struct fpfs_dir_stats_op {
 	                     MP_FSFP_DIR_STATS_OP)
 
 /* Hidden from listxattr and refused to setxattr/removexattr by the kernel's com.apple.system. rule. */
-#define HFS_SYNC_ROOT_XATTR "com.apple.system.mapple.syncroot"
+#define HFS_SYNC_ROOT_XATTR "com.apple.system.mios.syncroot"
 
 #ifdef KERNEL
 extern uint32_t hfs_mp_fsfp;

@@ -1,19 +1,19 @@
 /*
  * The sensor hub on MediaTek's SCP (osfmk/arm64/mt6781_scp.c has the registers): its start, the IPI messages, the
  * nanohub link that turns sensors on and off, and the ring in our DRAM that the hub writes records into. Records go
- * to iokit/Kernel/arm/hid/MappleSPU.cpp's HID services. Facts from the realme 8i's kernel (scp/cm4,
+ * to iokit/Kernel/arm/hid/MiOSSPU.cpp's HID services. Facts from the realme 8i's kernel (scp/cm4,
  * sensors-1.0/sensorHub); the protocol's pure parts are in mtk_scp_hub.h.
  *
  * One thread owns the SCP: it polls for messages every 2 ms, answers them, and applies what the HID services ask
  * for (mtk_scp_sensor_set only records it).
  *
- * Boot-arg mp_sensor_steps (default 5; 0 = the SCP left alone), each step with the ones before it:
+ * Boot-arg mi_sensor_steps (default 5; 0 = the SCP left alone), each step with the ones before it:
  * 1 status, read only: scp_sel's clock, cfg+0, the PC twice, LR, sleep, to host, the general registers, LK's region
  *   info in the SCP's SRAM.
- * 2 the IPI handshake: scp_sel to clk26m (only with mp_scp_clk26m=1, and only if it is not there), the start
+ * 2 the IPI handshake: scp_sel to clk26m (only with mi_scp_clk26m=1, and only if it is not there), the start
  *   (cfg+0 = 1) when LK's region info is there and its DRAM lies in a memory hole; READY (30 s), the hub's
  *   INIT_DONE, the ring (1 MiB below 2 GiB, taken at boot) given with SET_CONFIG, the non-wakeup interrupt
- *   unmasked (mp_scp_unmask=0 skips it; again whenever sensors are on and 5 s pass with no record, and every
+ *   unmasked (mi_scp_unmask=0 skips it; again whenever sensors are on and 5 s pass with no record, and every
  *   10 s the ring and the wanted sensors again too, six tries),
  *   SET_TIMESTAMP every 10 s. The SCP's
  *   first 64 messages are logged.
@@ -44,12 +44,12 @@ extern bool mt6781_scp_clock_26m(void);
 extern bool mt6781_scp_run(void);
 extern bool mt6781_scp_send(uint32_t id, const void *data, uint32_t len);
 extern bool mt6781_scp_recv(uint32_t *id, void *data, uint32_t *len, uint32_t max);
-extern bool mapple_pa_in_hole(uint64_t pa);                                     /* osfmk/arm64/arm_vm_init.c */
-extern volatile uint8_t *mapple_spu_ring(uint64_t *pa);                         /* MappleSPU.cpp */
-extern void mapple_spu_start(uint32_t steps);                                   /* MappleSPU.cpp */
-extern void mapple_spu_record(const struct sh_record *r, uint64_t ticks);       /* MappleSPU.cpp */
-extern void mapple_spu_tick(void);                                              /* MappleSPU.cpp */
-extern uint32_t mapple_spu_published(void);                                      /* MappleSPU.cpp */
+extern bool mios_pa_in_hole(uint64_t pa);                                     /* osfmk/arm64/arm_vm_init.c */
+extern volatile uint8_t *mios_spu_ring(uint64_t *pa);                         /* MiOSSPU.cpp */
+extern void mios_spu_start(uint32_t steps);                                   /* MiOSSPU.cpp */
+extern void mios_spu_record(const struct sh_record *r, uint64_t ticks);       /* MiOSSPU.cpp */
+extern void mios_spu_tick(void);                                              /* MiOSSPU.cpp */
+extern uint32_t mios_spu_published(void);                                      /* MiOSSPU.cpp */
 extern kern_return_t thread_terminate(thread_t thread);
 
 void mtk_scp_start(void);
@@ -79,7 +79,7 @@ static uint64_t last_at[SH_DEVICE_ORIENTATION + 1];      /* arrival, mach time *
 static uint8_t last_event;
 
 /* what the HID services want, per Android type; applied by the thread */
-static LCK_GRP_DECLARE(scp_grp, "mp_scp");
+static LCK_GRP_DECLARE(scp_grp, "mi_scp");
 static LCK_SPIN_DECLARE(want_lock, &scp_grp);
 static struct {
 	uint32_t period_us, latency_us;
@@ -150,7 +150,7 @@ drain(uint32_t wp)
 			by_type[r.type]++;
 			last_at[r.type] = mach_absolute_time();
 		}
-		mapple_spu_record(&r, arrival ? arrival : (uint64_t)((int64_t)sh_record_ticks(r.scp_ns, offset, hz) + mach_minus_counter));
+		mios_spu_record(&r, arrival ? arrival : (uint64_t)((int64_t)sh_record_ticks(r.scp_ns, offset, hz) + mach_minus_counter));
 		rp = sh_ring_next(rp);
 	}
 	*(volatile uint32_t *)ring = wp == SH_RING_DATA ? 0 : wp;
@@ -362,7 +362,7 @@ hub_power_up(void)
 	hub_up = sh_request(m);
 	printf("scp: hub %s, ring at %#llx\n", hub_up ? "up" : "did not take its ring", ring_pa);
 	if (hub_up) {
-		(void)PE_parse_boot_argn("mp_scp_unmask", &unmask, sizeof(unmask));
+		(void)PE_parse_boot_argn("mi_scp_unmask", &unmask, sizeof(unmask));
 		if (unmask) {
 			printf("scp: non-wakeup interrupt unmasked: %d\n", unmask_nonwakeup());
 		}
@@ -470,8 +470,8 @@ worker(__unused void *arg, __unused wait_result_t w)
 		goto out;
 	}
 	/* the DRAM's size reads 0xffffffff on spaced: its start only */
-	bool sane = info[0] && info[1] && info[2] && info[3] && info[4] && mapple_pa_in_hole(info[0]) &&
-	    mapple_pa_in_hole((uint64_t)info[0] + info[1] - 1) && mapple_pa_in_hole(info[4]);
+	bool sane = info[0] && info[1] && info[2] && info[3] && info[4] && mios_pa_in_hole(info[0]) &&
+	    mios_pa_in_hole((uint64_t)info[0] + info[1] - 1) && mios_pa_in_hole(info[4]);
 	if (!sane || ring == NULL || mt6781_scp_cfg(0) != 0) {
 		printf("scp: not started (%s)\n", !sane ? "LK's region info missing or outside the memory holes" :
 		    ring == NULL ? "no ring" : "already running");
@@ -480,14 +480,14 @@ worker(__unused void *arg, __unused wait_result_t w)
 	if (steps >= 3) {
 		/* the services before the hub: MobileGestalt caches "ambient-light-sensor" from whether one exists when it
 		 * first looks; what they ask for waits for the hub */
-		mapple_spu_start(steps);
+		mios_spu_start(steps);
 	}
-	(void)PE_parse_boot_argn("mp_scp_clk26m", &clk26m, sizeof(clk26m));
+	(void)PE_parse_boot_argn("mi_scp_clk26m", &clk26m, sizeof(clk26m));
 	if (mt6781_scp_clock() & (1u << 15)) {
 		printf("scp: scp_sel powered down (CLK_CFG_0 %#x), left as it is\n", mt6781_scp_clock());
 	}
 	if ((mt6781_scp_clock() & 0x700u) != 0) {
-		printf("scp: scp_sel not on clk26m%s\n", clk26m ? ", setting it" : " (mp_scp_clk26m=1 sets it)");
+		printf("scp: scp_sel not on clk26m%s\n", clk26m ? ", setting it" : " (mi_scp_clk26m=1 sets it)");
 		if (clk26m && !mt6781_scp_clock_26m()) {
 			printf("scp: scp_sel still %#x\n", mt6781_scp_clock());
 		}
@@ -567,7 +567,7 @@ worker(__unused void *arg, __unused wait_result_t w)
 		}
 		if (counter_now() - tick > hz) {
 			tick = counter_now();
-			mapple_spu_tick();
+			mios_spu_tick();
 		}
 		pause_ms(2);
 	}
@@ -581,8 +581,8 @@ mtk_scp_start(void)
 {
 	thread_t t;
 
-	(void)PE_parse_boot_argn("mp_sensor_steps", &steps, sizeof(steps));
-	printf("scp: mp_sensor_steps=%u\n", steps);
+	(void)PE_parse_boot_argn("mi_sensor_steps", &steps, sizeof(steps));
+	printf("scp: mi_sensor_steps=%u\n", steps);
 	if (mt6855_scp_detect()) {
 		mt6855_scp_start(steps);
 		return;
@@ -593,7 +593,7 @@ mtk_scp_start(void)
 	hz = __builtin_arm_rsr64("CNTFRQ_EL0");
 	mach_minus_counter = (int64_t)(mach_absolute_time() - counter_now());
 	if (steps >= 2) {
-		ring = mapple_spu_ring(&ring_pa);
+		ring = mios_spu_ring(&ring_pa);
 		printf("scp: ring %s %#llx\n", ring ? "at" : "NOT TAKEN", ring_pa);
 	}
 	if (kernel_thread_start(worker, NULL, &t) == KERN_SUCCESS) {
@@ -601,22 +601,22 @@ mtk_scp_start(void)
 	}
 }
 /*
- * kern.mapple_sensors: a line per sensor the hub has, "name present enabled samples last_ms": present while the hub is
+ * kern.mios_sensors: a line per sensor the hub has, "name present enabled samples last_ms": present while the hub is
  * up, enabled when a published service makes us ask the hub for it, samples since boot, the last one's arrival in ms
  * of mach time (0: none).
  */
 static int
-sysctl_mapple_sensors(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
+sysctl_mios_sensors(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
 {
 	static const struct {
 		const char *name;
 		uint8_t type;
-		uint32_t services;      /* MappleSPU's: accel 0, gyro 1, compass 2, prox 3, als 4, orient 5, cma 6, dm 8-10 */
+		uint32_t services;      /* MiOSSPU's: accel 0, gyro 1, compass 2, prox 3, als 4, orient 5, cma 6, dm 8-10 */
 	} sensors[] = {
 		{ "accel", SH_ACCEL, 0x721 }, { "gyro", SH_GYRO, 0x702 }, { "mag", SH_MAG, 0x104 },
 		{ "light", SH_LIGHT, 0x10 }, { "proximity", SH_PROX, 0x8 }, { "steps", SH_STEP_COUNTER, 0x40 },
 	};
-	uint32_t published = mapple_spu_published();
+	uint32_t published = mios_spu_published();
 	uint64_t ns;
 	char out[384];
 	int len = 0;
@@ -630,7 +630,7 @@ sysctl_mapple_sensors(__unused struct sysctl_oid *oidp, __unused void *arg1, __u
 	return SYSCTL_OUT(req, out, len + 1);
 }
 
-SYSCTL_PROC(_kern, OID_AUTO, mapple_sensors, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
-    0, 0, sysctl_mapple_sensors, "A", "the hub's sensors: name present enabled samples last_ms");
+SYSCTL_PROC(_kern, OID_AUTO, mios_sensors, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
+    0, 0, sysctl_mios_sensors, "A", "the hub's sensors: name present enabled samples last_ms");
 
 #endif /* ARM64_BOARD_CONFIG_MT6781 */

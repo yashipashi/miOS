@@ -1,9 +1,9 @@
 # build output and local state: never committed
 /out/
-/evidence/
-/stock/
-/.toolchains/
-/external/
+/evidence
+/stock
+/.toolchains
+/external
 __pycache__/
 *.o
 *.d
@@ -11,8 +11,10 @@ __pycache__/
 *.a
 target/
 .DS_Store
-build/mapple/tools/devonn-session/run/
+build/mios/tools/devonn-session/run/
 kernel/mediatek/common/gpu/pvr/host/out-*/
-mapple/gpu/android-compat/build/
-mapple/gpu/android-compat/build-ios/
-mapple/userland/tools/gpuboot/out/
+mios/gpu/android-compat/build/
+mios/gpu/android-compat/build-ios/
+mios/userland/tools/gpuboot/out/
+# Apple data from the IPSW (tools/extract-dt.py makes it from your own copy): never committed
+build/mios/research/ipsw-x/

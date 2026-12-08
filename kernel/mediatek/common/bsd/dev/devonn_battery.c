@@ -1,5 +1,5 @@
 /*
- * The devonn's battery as iOS sees it (iokit/Kernel/arm/MapplePowerSource.cpp), read from the MT6375 charger on I2C5
+ * The devonn's battery as iOS sees it (iokit/Kernel/arm/MiOSPowerSource.cpp), read from the MT6375 charger on I2C5
  * (stock DT i2c@11b20000 mt6375@34). Read only, apart from the ADC's one-shot request: charging stays as LK and the
  * charger's defaults run it.
  *
@@ -20,15 +20,15 @@
  * then held monotonic (no rise on battery, no fall while charging, at most 1 % a reading). Under load on battery it
  * reads a few percent low.
  *
- * Charging (mapple, 7 Dec 2026): LK leaves the input limit (AICR 0x122) and charge current (ICHG 0x126) at 500 mA, which
+ * Charging (mios, 7 Dec 2026): LK leaves the input limit (AICR 0x122) and charge current (ICHG 0x126) at 500 mA, which
  * a screen-on phone uses up by itself: on a Mac's USB-C port for hours the battery stayed at 3.5 V. Android's charger
  * service raises them from what the source advertises; here, on every poll with VBUS present, the TCPC's CC status
  * (TCPCI 0x1D on the Type-C bank, I2C 0x4E) picks the input limit: Rp default 500 mA, Rp 1.5 A 1500 mA, Rp 3.0 A
  * 2000 mA, and the charge current 1500 mA (about 0.3 C) when the limit is above 500 mA. Encodings from mt6375-charger.c:
  * AICR = 100 mA + (field - 2) x 25 mA (bits 6:0), CC = 300 mA + (field - 6) x 50 mA (bits 5:0); the charger's watchdog
- * is off (0x12A), so the values hold. Boot-arg mp_bat_chg=0 leaves LK's values.
+ * is off (0x12A), so the values hold. Boot-arg mi_bat_chg=0 leaves LK's values.
  *
- * Boot-arg mp_bat=1 turns it on (and the I2C5 node, device/motorola/devonn/adt.py); 0, the default, leaves the
+ * Boot-arg mi_bat=1 turns it on (and the I2C5 node, device/motorola/devonn/adt.py); 0, the default, leaves the
  * static 100 %.
  */
 #if defined(ARM64_BOARD_CONFIG_MT6781)
@@ -40,7 +40,7 @@
 #include <sys/param.h>
 #include <sys/systm.h>
 
-extern int mapple_i2c_xfer_bus(uint32_t bus, uint8_t addr, const uint8_t *wbuf, uint32_t wlen, uint8_t *rbuf, uint32_t rlen);
+extern int mios_i2c_xfer_bus(uint32_t bus, uint8_t addr, const uint8_t *wbuf, uint32_t wlen, uint8_t *rbuf, uint32_t rlen);
 
 bool devonn_battery_init(void);
 bool devonn_battery_read(int32_t *percent_hundredths, int32_t *mv, int32_t *ma, bool *external, bool *current,
@@ -81,7 +81,7 @@ static bool last_ext;
 static bool
 rd(uint8_t reg, uint8_t *v, uint32_t n)
 {
-	return mapple_i2c_xfer_bus(BUS, PMU, &reg, 1, v, n) == 0;
+	return mios_i2c_xfer_bus(BUS, PMU, &reg, 1, v, n) == 0;
 }
 
 static bool
@@ -89,7 +89,7 @@ wr(uint8_t reg, uint8_t v)
 {
 	uint8_t b[2] = { reg, v };
 
-	return mapple_i2c_xfer_bus(BUS, PMU, b, 2, NULL, 0) == 0;
+	return mios_i2c_xfer_bus(BUS, PMU, b, 2, NULL, 0) == 0;
 }
 
 static uint32_t chg_policy = 1;
@@ -100,7 +100,7 @@ static void
 charge_policy(void)
 {
 	uint8_t reg = TCPC_CC_STATUS, cc = 0, aicr = 0, ichg = 0;
-	if (!chg_policy || mapple_i2c_xfer_bus(BUS, TCPC, &reg, 1, &cc, 1) != 0) {
+	if (!chg_policy || mios_i2c_xfer_bus(BUS, TCPC, &reg, 1, &cc, 1) != 0) {
 		return;
 	}
 	/* sink: CC1 state bits 1:0, CC2 bits 3:2 (1 Rp default, 2 Rp 1.5 A, 3 Rp 3.0 A) */
@@ -168,9 +168,9 @@ ocv_soc(int32_t mv)
 bool
 devonn_battery_init(void)
 {
-	(void)PE_parse_boot_argn("mp_bat", &enabled, sizeof(enabled));
-	(void)PE_parse_boot_argn("mp_bat_chg", &chg_policy, sizeof(chg_policy));
-	printf("battery: mp_bat=%u%s\n", enabled, enabled ? ", MT6375 on I2C5" : "");
+	(void)PE_parse_boot_argn("mi_bat", &enabled, sizeof(enabled));
+	(void)PE_parse_boot_argn("mi_bat_chg", &chg_policy, sizeof(chg_policy));
+	printf("battery: mi_bat=%u%s\n", enabled, enabled ? ", MT6375 on I2C5" : "");
 	return enabled != 0;
 }
 

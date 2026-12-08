@@ -1,7 +1,7 @@
 /*
  * pvrsrvkm on XNU: AppHints (km_apphint.h interface). The Linux env exposes them as module parameters and
  * debugfs files; here they are the build defaults of config_kernel_xnu.h (the stock MediaTek values), settable
- * from kernel code (pvr_apphint_set_*) and, for UINT32/BOOL hints, from the boot-arg "mp_pvrkm_ah=<Name>:<value>".
+ * from kernel code (pvr_apphint_set_*) and, for UINT32/BOOL hints, from the boot-arg "mi_pvrkm_ah=<Name>:<value>".
  */
 #include "img_defs.h"
 #include "img_types.h"

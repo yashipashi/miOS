@@ -5023,24 +5023,24 @@ choose_next_pset(
  */
 #if defined(ARM64_BOARD_CONFIG_MT6781)
 /*
- * Open Mapple: one homogeneous pset holds 6 Cortex-A55s and 2 Cortex-A76s. Once the A76s run fast (osfmk/arm64/
+ * miOS: one homogeneous pset holds 6 Cortex-A55s and 2 Cortex-A76s. Once the A76s run fast (osfmk/arm64/
  * mt6781_cpufreq.c sets this map), threads at or above user-initiated priority take an idle A76 first and
  * lower-priority threads an idle A55 first. 0 = the stock lowest-idle-cpu choice.
  */
-uint64_t sched_mapple_fast_cpus = 0;
+uint64_t sched_mios_fast_cpus = 0;
 
 static processor_t
-mapple_pick_idle(processor_set_t pset, thread_t thread, cpumap_t idle)
+mios_pick_idle(processor_set_t pset, thread_t thread, cpumap_t idle)
 {
-	cpumap_t fast = idle & sched_mapple_fast_cpus;
+	cpumap_t fast = idle & sched_mios_fast_cpus;
 	int cpuid;
-	if (sched_mapple_fast_cpus == 0 || idle == 0) {
+	if (sched_mios_fast_cpus == 0 || idle == 0) {
 		return PROCESSOR_NULL;
 	}
 	if (thread->sched_pri >= BASEPRI_USER_INITIATED && fast != 0) {
 		cpuid = lsb_first(fast);
-	} else if ((idle & ~sched_mapple_fast_cpus) != 0) {
-		cpuid = lsb_first(idle & ~sched_mapple_fast_cpus);
+	} else if ((idle & ~sched_mios_fast_cpus) != 0) {
+		cpuid = lsb_first(idle & ~sched_mios_fast_cpus);
 	} else {
 		cpuid = lsb_first(idle);
 	}
@@ -5113,9 +5113,9 @@ choose_processor(
 				 */
 				if ((thread->sched_pri < BASEPRI_RTQUEUES) || processor_is_fast_track_candidate_for_realtime_thread(pset, processor)) {
 #if defined(ARM64_BOARD_CONFIG_MT6781)
-					if (thread->sched_pri < BASEPRI_RTQUEUES && sched_mapple_fast_cpus != 0 &&
-					    ((sched_mapple_fast_cpus >> processor->cpu_id) & 1) != (thread->sched_pri >= BASEPRI_USER_INITIATED)) {
-						processor_t vp = mapple_pick_idle(pset, thread, pset->cpu_state_map[PROCESSOR_IDLE] &
+					if (thread->sched_pri < BASEPRI_RTQUEUES && sched_mios_fast_cpus != 0 &&
+					    ((sched_mios_fast_cpus >> processor->cpu_id) & 1) != (thread->sched_pri >= BASEPRI_USER_INITIATED)) {
+						processor_t vp = mios_pick_idle(pset, thread, pset->cpu_state_map[PROCESSOR_IDLE] &
 						    pset->primary_map & pset->recommended_bitmask & ~pset->pending_AST_URGENT_cpu_mask);
 						if (vp != PROCESSOR_NULL) {
 							return vp;
@@ -5285,7 +5285,7 @@ no_available_cpus:
 		assert((idle_primary_map & pset->pending_AST_URGENT_cpu_mask) == 0);
 
 #if defined(ARM64_BOARD_CONFIG_MT6781)
-		processor_t vp = mapple_pick_idle(pset, thread, idle_primary_map);
+		processor_t vp = mios_pick_idle(pset, thread, idle_primary_map);
 		if (vp != PROCESSOR_NULL) {
 			return vp;
 		}

@@ -18,7 +18,7 @@
  *          before the PCW write and shrinks after it, as in Linux.
  *
  * The OPP tables are the phone's own: LK fills dvfsp@11bc00's L-table / B-table / CCI-table from the chip's efuse bin
- * and mtkloader passes them as mp_dvfs_tbl=; without them (or with a row out of range) DVFS does not start. The built-in
+ * and mtkloader passes them as mi_dvfs_tbl=; without them (or with a row out of range) DVFS does not start. The built-in
  * ones are viva's, kept for comparison. {MHz, vsel, posdiv}. Index 0 is the fastest. Vsram is read back against
  * Vproc + the tracking delta before the first write and after every one; DVFS stops if it does not follow.
  *
@@ -29,27 +29,27 @@
  *
  * UI boost (0183, gpu/docs/ANALISI-PRESTAZIONI-2026-11-06.md P1): a UI thread that works 8 ms of every 33 is 25 %
  * busy and never moved the clusters off the floor (Settings scrolled at 23 fps, 31 with the clocks at max). The
- * display (every SwapEnd, MappleFramebuffer.cpp) and the touch screen (every report, GT9896.cpp) call
- * mt6781_cpufreq_ui_activity(); for mp_cpufreq_boost_ms (250) after the last call LL and big run at least at
- * mp_cpufreq_boost=MHz (default: their fastest OPP), still under every ceiling (thermal 0147, Low Power Mode, link).
- * The first signal after a quiet period samples at once instead of waiting up to 100 ms. mp_cpufreq_boost_ms=0 = off.
- * While boosted with the A76 preference on (sched_mapple_fast_cpus), big never runs slower than 1.4 x an A55 at LL's
+ * display (every SwapEnd, MiOSFramebuffer.cpp) and the touch screen (every report, GT9896.cpp) call
+ * mt6781_cpufreq_ui_activity(); for mi_cpufreq_boost_ms (250) after the last call LL and big run at least at
+ * mi_cpufreq_boost=MHz (default: their fastest OPP), still under every ceiling (thermal 0147, Low Power Mode, link).
+ * The first signal after a quiet period samples at once instead of waiting up to 100 ms. mi_cpufreq_boost_ms=0 = off.
+ * While boosted with the A76 preference on (sched_mios_fast_cpus), big never runs slower than 1.4 x an A55 at LL's
  * clock / 1.46 (the A76 does ~1.46x the work per clock): a UI thread sent to an A76 must not be slower than on an A55.
  * If the big ceiling does not allow that, the preference is suspended until it does.
  *
- * Boot-args: mp_cpufreq=0 (never touch clocks/rails), 1 (governor, default), 2 (manual: link only);
- *   mp_cpufreq_big=MHz / mp_cpufreq_ll=MHz / mp_cpufreq_cci=MHz ceilings (default 2050/2000/1400); mp_lpm_cpu=MHz big ceiling
- *   in Low Power Mode (1530; LL 1500, CCI 1050); mp_cpufreq_fast=0 no scheduler preference for the A76s.
+ * Boot-args: mi_cpufreq=0 (never touch clocks/rails), 1 (governor, default), 2 (manual: link only);
+ *   mi_cpufreq_big=MHz / mi_cpufreq_ll=MHz / mi_cpufreq_cci=MHz ceilings (default 2050/2000/1400); mi_lpm_cpu=MHz big ceiling
+ *   in Low Power Mode (1530; LL 1500, CCI 1050); mi_cpufreq_fast=0 no scheduler preference for the A76s.
  * Thermal (0147): the SoC's LVTS sensors (thermal controller 0x1100b000, 3 controllers at +0/+0x100/+0x200:
  *   LL x3 + CAM, big x2, MD + GPU x2), brought up as Linux's mtk_ts_cpu_noBank probe (mt6781 mtk_lvts_tc.c,
  *   AUTO-RCK): thermal clock on (INFRA_AO CG bit 10), controller reset, device id 0x81+n, device init, efuse
  *   calibration (devinfo of this phone: golden 60, count_r per sensor below), 20 ms periodic sampling.
  *   T = -204.65 * raw / 16384 + golden / 2 + 204.65 (degrees). Read every 256 ms by the governor. Policy on the
- *   hottest sensor: >= mp_therm_trip (85 C) one OPP lower for both clusters every sample, below trip - 5 C one OPP
+ *   hottest sensor: >= mi_therm_trip (85 C) one OPP lower for both clusters every sample, below trip - 5 C one OPP
  *   up every second, >= 105 C straight to the floor. Without valid readings the clusters are capped at opp 6
- *   (LL 1618, big 1670). mp_therm_hwreset=C arms the hardware reset at C degrees before any DVFS write (see
+ *   (LL 1618, big 1670). mi_therm_hwreset=C arms the hardware reset at C degrees before any DVFS write (see
  *   therm_hw_arm); DVFS does not start if that fails.
- *   mp_therm=0 = no LVTS (cap at opp 6).
+ *   mi_therm=0 = no LVTS (cap at opp 6).
  * USB link: cpu [status] | cpu gov on|off | cpu set ll|big|cci MHz (governor off first) | cpu max ll|big|cci MHz |
  *   cpu hwtrip C (lower the hardware reset, for the trip test) |
  *   cpu fast on|off | cpu boost on|off | cpu reset (counters).
@@ -68,26 +68,26 @@
 
 extern int mtk_pwrap_read(uint32_t addr, uint32_t *value);                          /* MTKPwrap.cpp */
 extern int mtk_pwrap_write_regulator(uint32_t addr, uint32_t mask, uint32_t value);
-extern uint64_t sched_mapple_fast_cpus;                                                /* kern/sched_prim.c */
+extern uint64_t sched_mios_fast_cpus;                                                /* kern/sched_prim.c */
 
 #define NOPP 16
-struct mapple_opp {
+struct mios_opp {
 	uint16_t mhz;
 	uint8_t vsel;
 	uint8_t pd;
 };
 
-static const struct mapple_opp kBuiltinLL[NOPP] = {
+static const struct mios_opp kBuiltinLL[NOPP] = {
 	{ 2000, 85, 1 }, { 1933, 81, 1 }, { 1866, 77, 1 }, { 1800, 72, 1 }, { 1733, 68, 1 }, { 1666, 64, 2 },
 	{ 1618, 60, 2 }, { 1500, 57, 2 }, { 1375, 52, 2 }, { 1275, 48, 2 }, { 1175, 44, 2 }, { 1075, 40, 2 },
 	{ 975, 36, 2 }, { 875, 32, 2 }, { 774, 28, 4 }, { 500, 16, 4 },
 };
-static const struct mapple_opp kBuiltinBig[NOPP] = {
+static const struct mios_opp kBuiltinBig[NOPP] = {
 	{ 2050, 99, 1 }, { 1986, 95, 1 }, { 1923, 90, 1 }, { 1860, 86, 1 }, { 1796, 82, 1 }, { 1733, 77, 1 },
 	{ 1670, 73, 1 }, { 1530, 66, 2 }, { 1419, 60, 2 }, { 1308, 55, 2 }, { 1169, 48, 2 }, { 1085, 44, 2 },
 	{ 1002, 39, 2 }, { 919, 35, 2 }, { 835, 31, 2 }, { 774, 28, 4 },
 };
-static const struct mapple_opp kBuiltinCCI[NOPP] = {
+static const struct mios_opp kBuiltinCCI[NOPP] = {
 	{ 1400, 85, 2 }, { 1330, 79, 2 }, { 1260, 72, 2 }, { 1190, 65, 2 }, { 1155, 62, 2 }, { 1120, 58, 2 },
 	{ 1050, 55, 2 }, { 980, 51, 2 }, { 927, 48, 2 }, { 875, 45, 2 }, { 822, 43, 2 }, { 752, 39, 4 },
 	{ 682, 35, 4 }, { 612, 31, 4 }, { 560, 28, 4 }, { 500, 16, 4 },
@@ -95,10 +95,10 @@ static const struct mapple_opp kBuiltinCCI[NOPP] = {
 
 enum { DOM_LL, DOM_BIG, DOM_CCI, NDOM };
 static const char *const kDomName[NDOM] = { "ll", "big", "cci" };
-/* the tables in use: LK's (mp_dvfs_tbl=, dvfs_table()); DVFS does not start without them */
-static struct mapple_opp kOppLL[NOPP], kOppBig[NOPP], kOppCCI[NOPP];
-static struct mapple_opp *const kOpp[NDOM] = { kOppLL, kOppBig, kOppCCI };
-static const struct mapple_opp *const kBuiltin[NDOM] = { kBuiltinLL, kBuiltinBig, kBuiltinCCI };
+/* the tables in use: LK's (mi_dvfs_tbl=, dvfs_table()); DVFS does not start without them */
+static struct mios_opp kOppLL[NOPP], kOppBig[NOPP], kOppCCI[NOPP];
+static struct mios_opp *const kOpp[NDOM] = { kOppLL, kOppBig, kOppCCI };
+static const struct mios_opp *const kBuiltin[NDOM] = { kBuiltinLL, kBuiltinBig, kBuiltinCCI };
 static const uint64_t kPllCon1[NDOM] = { 0x1000c204, 0x1000c214, 0x1000c2a4 };
 static const uint64_t kCkDiv[NDOM] = { 0x0c53a2a0, 0x0c53a2a4, 0x0c53a2e0 };
 #define FHCTL_HP_EN     0x1000ce00
@@ -125,10 +125,10 @@ static const uint64_t kCkDiv[NDOM] = { 0x0c53a2a0, 0x0c53a2a4, 0x0c53a2e0 };
 static LCK_GRP_DECLARE(mt6781_cpufreq_grp, "mt6781_cpufreq");
 static LCK_MTX_DECLARE(mt6781_cpufreq_lock, &mt6781_cpufreq_grp);
 
-static int gMode = 1;           /* mp_cpufreq */
+static int gMode = 1;           /* mi_cpufreq */
 static bool gReady;             /* init passed its checks */
 static bool gGov;               /* governor running */
-static bool gFast = true;       /* mp_cpufreq_fast */
+static bool gFast = true;       /* mi_cpufreq_fast */
 static bool gLowPower;
 static int gIdx[NDOM];          /* current OPP index */
 static int gBootIdx[NDOM];
@@ -144,9 +144,9 @@ static uint64_t gLastAt;
 static const char *gWhy = "not started";
 static thread_call_t gCall;
 /* 0183 UI boost */
-static bool gBoost = true;              /* mp_cpufreq_boost_ms != 0, "cpu boost on|off" */
-static int gBoostIdx[NDOM];             /* mp_cpufreq_boost: LL and big at least this fast while boosted */
-static uint64_t gBoostAbs;              /* mp_cpufreq_boost_ms in mach time */
+static bool gBoost = true;              /* mi_cpufreq_boost_ms != 0, "cpu boost on|off" */
+static int gBoostIdx[NDOM];             /* mi_cpufreq_boost: LL and big at least this fast while boosted */
+static uint64_t gBoostAbs;              /* mi_cpufreq_boost_ms in mach time */
 static volatile uint64_t gBoostUntil;   /* written without the lock by mt6781_cpufreq_ui_activity */
 static volatile bool gBoosting;         /* the last sample was boosted */
 static volatile bool gSlowPoll;         /* the governor sleeps 100 ms */
@@ -244,7 +244,7 @@ vproc_set(int rail11, uint32_t vsel)
 
 /* Linux adjust_posdiv / adjust_armpll_dds order: posdiv up before the PCW write, down after it. */
 static void
-pll_set(int d, const struct mapple_opp *o)
+pll_set(int d, const struct mios_opp *o)
 {
 	uint64_t pa = kPllCon1[d];
 	uint32_t con1 = rd(pa);
@@ -353,7 +353,7 @@ update_fast_map(void)
 			}
 		}
 	}
-	sched_mapple_fast_cpus = m;
+	sched_mios_fast_cpus = m;
 }
 
 /* Busy per mille of the busiest CPU in [first, last] since the last sample. */
@@ -496,7 +496,7 @@ gov_stop(void)
 }
 
 /*
- * LK's operating points (mtkloader's mp_dvfs_tbl=: L-table, B-table, CCI-table, 16 rows of MHz, vsel, posdiv, clock
+ * LK's operating points (mtkloader's mi_dvfs_tbl=: L-table, B-table, CCI-table, 16 rows of MHz, vsel, posdiv, clock
  * divider each, as LK filled them from the chip's efuse bin). NULL if they are in use, else why not.
  */
 static char gTableNote[96];
@@ -507,12 +507,12 @@ dvfs_table(void)
 {
 	static char why[80];
 	uint64_t pa = 0;
-	struct mapple_opp t[NDOM][NOPP];
-	if (!PE_parse_boot_argn_alias("mp_dvfs_tbl", "dvfs_tbl", &pa, sizeof(pa)) || pa == 0) {
-		return "no mp_dvfs_tbl (LK's table)";
+	struct mios_opp t[NDOM][NOPP];
+	if (!PE_parse_boot_argn_alias("mi_dvfs_tbl", "dvfs_tbl", &pa, sizeof(pa)) || pa == 0) {
+		return "no mi_dvfs_tbl (LK's table)";
 	}
 	if (pa < 0x40000000ull || pa + 3 * 64 * 4 > 0xc0000000ull || (pa & 3)) {
-		return "mp_dvfs_tbl outside the memory below XNU";
+		return "mi_dvfs_tbl outside the memory below XNU";
 	}
 	for (int d = 0; d < NDOM; d++) {
 		for (int i = 0; i < NOPP; i++) {
@@ -524,7 +524,7 @@ dvfs_table(void)
 				    mhz, vsel, pd, ck);
 				return why;
 			}
-			t[d][i] = (struct mapple_opp){ (uint16_t)mhz, (uint8_t)vsel, (uint8_t)pd };
+			t[d][i] = (struct mios_opp){ (uint16_t)mhz, (uint8_t)vsel, (uint8_t)pd };
 		}
 	}
 	int differ = 0;
@@ -615,12 +615,12 @@ init_checks(void)
 static const int kTcSensors[NTC] = { 4, 2, 3 };
 static const int kTcFirst[NTC] = { 0, 4, 6 };
 static const char *const kSensName[NSENS] = { "ll0", "ll1", "ll2", "cam", "big0", "big1", "md", "gpu0", "gpu1" };
-/* devinfo (atag,devinfo) of viva: index 112 golden temp, 118.. count_r; another phone's come as mp_lvts_golden=/mp_lvts_r= */
+/* devinfo (atag,devinfo) of viva: index 112 golden temp, 118.. count_r; another phone's come as mi_lvts_golden=/mi_lvts_r= */
 static const uint32_t kGolden = 60;
 static const uint32_t kCountR[NSENS] = { 19553, 19526, 19549, 19554, 19520, 19497, 19489, 19494, 19500 };
 static uint32_t gGolden = kGolden;
 static uint32_t gCountR[NSENS];
-static thread_call_t gThermCall;        /* mp_therm=1 with mp_cpufreq=0: readings only */
+static thread_call_t gThermCall;        /* mi_therm=1 with mi_cpufreq=0: readings only */
 
 static bool gTherm;             /* sensors initialised and valid */
 static int gTempMC[NSENS];
@@ -643,15 +643,15 @@ lvts_raw_to_mc(uint32_t raw)
 	return (int)((-204650ll * (int64_t)raw) / 16384) + (int)gGolden * 500 + 204650;
 }
 
-/* mtkloader's mp_lvts_golden=<n> and mp_lvts_r=r<hex>.<hex>... (efuse word 112 and the nine count_r, in this order) */
+/* mtkloader's mi_lvts_golden=<n> and mi_lvts_r=r<hex>.<hex>... (efuse word 112 and the nine count_r, in this order) */
 static const char *
 lvts_calibration(void)
 {
 	char arg[128];
 	uint32_t golden = 0, n = 0;
 	memcpy(gCountR, kCountR, sizeof(gCountR));
-	if (!PE_parse_boot_argn_alias("mp_lvts_golden", "lvts_golden", &golden, sizeof(golden)) || golden == 0 || golden > 255 ||
-	    !PE_parse_boot_arg_str_alias("mp_lvts_r", "lvts_r", arg, sizeof(arg)) || arg[0] != 'r') {
+	if (!PE_parse_boot_argn_alias("mi_lvts_golden", "lvts_golden", &golden, sizeof(golden)) || golden == 0 || golden > 255 ||
+	    !PE_parse_boot_arg_str_alias("mi_lvts_r", "lvts_r", arg, sizeof(arg)) || arg[0] != 'r') {
 		return "built in";
 	}
 	uint32_t count[NSENS];
@@ -662,17 +662,17 @@ lvts_calibration(void)
 			v = v * 16 + (uint32_t)(*p <= '9' ? *p - '0' : *p - 'a' + 10);
 		}
 		if (p == start || v == 0 || v > 0xffffff) {
-			return "built in (mp_lvts_r= unreadable)";
+			return "built in (mi_lvts_r= unreadable)";
 		}
 		count[n++] = v;
 		p += *p == '.';
 	}
 	if (n != NSENS) {
-		return "built in (mp_lvts_r= not nine counts)";
+		return "built in (mi_lvts_r= not nine counts)";
 	}
 	gGolden = golden;
 	memcpy(gCountR, count, sizeof(gCountR));
-	return "mp_lvts_golden=/mp_lvts_r=";
+	return "mi_lvts_golden=/mi_lvts_r=";
 }
 
 static bool
@@ -753,7 +753,7 @@ lvts_read(void)
 }
 
 /*
- * The hardware over-temperature reset (mp_therm_hwreset=C): each LVTS controller's stage-3 protection at C degrees on its
+ * The hardware over-temperature reset (mi_therm_hwreset=C): each LVTS controller's stage-3 protection at C degrees on its
  * dominant sensor (index 1, as MediaTek's driver sets it for this SoC: mtk_lvts_tc.c, read for the order only), with
  * TOPRGU resetting the SoC on the thermal request. TOPRGU is only read: LK leaves the thermal request enabled in
  * reset mode (REQ_MODE bit 18 set, REQ_IRQ_EN bit 18 clear; 0x3f0032 / 0x3b0030 in pl_lk). Armed before any DVFS
@@ -769,7 +769,7 @@ lvts_read(void)
 
 static uint32_t gHwTrip;                /* degrees, 0 = not armed */
 static uint32_t gRguMode, gRguIrq;
-static const char *gHwWhy = "off (no mp_therm_hwreset)";
+static const char *gHwWhy = "off (no mi_therm_hwreset)";
 
 static uint32_t
 lvts_mc_to_raw(int mc)
@@ -864,7 +864,7 @@ therm_tick(void)
 
 /*
  * 0183: the display presented a frame or the touch screen reported a contact (any thread, never blocks; not from
- * interrupt context). Boosts LL and big for mp_cpufreq_boost_ms from now (see the top).
+ * interrupt context). Boosts LL and big for mi_cpufreq_boost_ms from now (see the top).
  */
 extern void mt6855_cpufreq_ui_activity(void);    /* mt6855_cpufreq.c: the same signal on MT6855 */
 
@@ -917,10 +917,10 @@ void
 mt6781_cpufreq_start(void)
 {
 	unsigned v = 0;
-	if (PE_parse_boot_argn_alias("mp_cpufreq", "vivacpufreq", &v, sizeof(v))) {
+	if (PE_parse_boot_argn_alias("mi_cpufreq", "vivacpufreq", &v, sizeof(v))) {
 		gMode = (int)v;
 	}
-	if (PE_parse_boot_argn_alias("mp_cpufreq_fast", "vivacpufast", &v, sizeof(v))) {
+	if (PE_parse_boot_argn_alias("mi_cpufreq_fast", "vivacpufast", &v, sizeof(v))) {
 		gFast = v != 0;
 	}
 	for (int d = 0; d < NDOM; d++) {
@@ -928,7 +928,7 @@ mt6781_cpufreq_start(void)
 	}
 	const char *noTable = gMode != 0 ? dvfs_table() : NULL;
 	unsigned def[NDOM] = { 2000, 2050, 1400 }, lpm[NDOM] = { 1500, 1530, 1050 };
-	const char *const arg[NDOM] = { "mp_cpufreq_ll", "mp_cpufreq_big", "mp_cpufreq_cci" };
+	const char *const arg[NDOM] = { "mi_cpufreq_ll", "mi_cpufreq_big", "mi_cpufreq_cci" };
 	const char *const old[NDOM] = { "vivacpull", "vivacpubig", "vivacpucci" };
 	for (int d = 0; d < NDOM; d++) {
 		unsigned mhz = def[d];
@@ -943,8 +943,8 @@ mt6781_cpufreq_start(void)
 		}
 	}
 	unsigned boostMhz = 0, boostMs = 250;
-	(void)PE_parse_boot_argn_alias("mp_cpufreq_boost", "vivacpuboost", &boostMhz, sizeof(boostMhz));
-	(void)PE_parse_boot_argn_alias("mp_cpufreq_boost_ms", "vivacpuboostms", &boostMs, sizeof(boostMs));
+	(void)PE_parse_boot_argn_alias("mi_cpufreq_boost", "vivacpuboost", &boostMhz, sizeof(boostMhz));
+	(void)PE_parse_boot_argn_alias("mi_cpufreq_boost_ms", "vivacpuboostms", &boostMs, sizeof(boostMs));
 	gBoost = boostMs != 0;
 	nanoseconds_to_absolutetime((uint64_t)(boostMs > 5000 ? 5000 : boostMs) * NSEC_PER_MSEC, &gBoostAbs);
 	for (int d = DOM_LL; d <= DOM_BIG; d++) {
@@ -956,7 +956,7 @@ mt6781_cpufreq_start(void)
 			}
 		}
 	}
-	if (PE_parse_boot_argn_alias("mp_lpm_cpu", "vivalpmcpu", &v, sizeof(v))) {
+	if (PE_parse_boot_argn_alias("mi_lpm_cpu", "vivalpmcpu", &v, sizeof(v))) {
 		gLpmIdx[DOM_BIG] = idx_for_mhz(DOM_BIG, v);
 		while (gLpmIdx[DOM_BIG] < NOPP - 1 && kOppBig[gLpmIdx[DOM_BIG]].mhz > v) {
 			gLpmIdx[DOM_BIG]++;
@@ -964,9 +964,9 @@ mt6781_cpufreq_start(void)
 	}
 	if (gMode == 0) {
 		unsigned th = 0;
-		gWhy = "off (mp_cpufreq=0)";
-		printf("CPUFREQ: off (mp_cpufreq=0), clocks left as LK set them\n");
-		if (PE_parse_boot_argn_alias("mp_therm", "vivatherm", &th, sizeof(th)) && th != 0) {
+		gWhy = "off (mi_cpufreq=0)";
+		printf("CPUFREQ: off (mi_cpufreq=0), clocks left as LK set them\n");
+		if (PE_parse_boot_argn_alias("mi_therm", "vivatherm", &th, sizeof(th)) && th != 0) {
 			gTherm = lvts_init();
 			if (gTherm) {
 				gThermCall = thread_call_allocate_with_options(therm_only_tick, NULL, THREAD_CALL_PRIORITY_KERNEL,
@@ -978,17 +978,17 @@ mt6781_cpufreq_start(void)
 		return;
 	}
 	unsigned th = 1;
-	(void)PE_parse_boot_argn_alias("mp_therm", "vivatherm", &th, sizeof(th));
-	(void)PE_parse_boot_argn_alias("mp_therm_trip", "vivathermtrip", &gTrip, sizeof(gTrip));
+	(void)PE_parse_boot_argn_alias("mi_therm", "vivatherm", &th, sizeof(th));
+	(void)PE_parse_boot_argn_alias("mi_therm_trip", "vivathermtrip", &gTrip, sizeof(gTrip));
 	gTrip = gTrip < 60 ? 60 : gTrip > 100 ? 100 : gTrip;
 	gTherm = th != 0 && lvts_init();
 	if (th == 0) {
-		gThermWhy = "off (mp_therm=0)";
+		gThermWhy = "off (mi_therm=0)";
 	}
 	gThermIdx = THERM_NOVALID_CAP;          /* until the first valid reading */
 	unsigned hw = 0;
 	bool armed = false;
-	if (PE_parse_boot_argn_alias("mp_therm_hwreset", "vivathermhw", &hw, sizeof(hw)) && hw != 0) {
+	if (PE_parse_boot_argn_alias("mi_therm_hwreset", "vivathermhw", &hw, sizeof(hw)) && hw != 0) {
 		armed = gTherm && therm_hw_arm(hw);
 		if (!gTherm) {
 			gHwWhy = "no LVTS";
@@ -1114,7 +1114,7 @@ mt6781_cpufreq_link(const char *args, char *out, size_t len)
 		const char *b = skip(word_end(a));
 		gFast = strncmp(b, "off", 3) != 0;
 		update_fast_map();
-		SAY("A76 preference %s (fast cpus 0x%llx)\n", gFast ? "on" : "off", sched_mapple_fast_cpus);
+		SAY("A76 preference %s (fast cpus 0x%llx)\n", gFast ? "on" : "off", sched_mios_fast_cpus);
 	} else if (strncmp(a, "boost", 5) == 0) {
 		const char *b = skip(word_end(a));
 		if (strncmp(b, "on", 2) == 0) {
@@ -1174,7 +1174,7 @@ mt6781_cpufreq_link(const char *args, char *out, size_t len)
 		account_time();
 		SAY("cpufreq: %s, governor %s, mode %d, low power %s, thermal cap opp %d, A76 preference %s (0x%llx)\n",
 		    gWhy, gGov ? "on" : "off", gMode, gLowPower ? "on" : "off", gThermIdx, gFast ? "on" : "off",
-		    sched_mapple_fast_cpus);
+		    sched_mios_fast_cpus);
 		SAY("  table: %s;%s\n  hardware reset: %s, %u C (TOPRGU REQ_MODE 0x%x REQ_IRQ_EN 0x%x)\n"
 		    "  Vsram11 %u want %u (+%u, %u..%u), Vsram12 %u want %u (+%u, %u..%u)\n", gLkTable ? "LK's" : "none (viva's built-in shown)", gTableNote, gHwWhy, gHwTrip, gRguMode, gRguIrq, gVsram[1], gVsramWant[1],
 		    gVsramDelta[1], gVsramLb[1], gVsramHb[1], gVsram[0], gVsramWant[0], gVsramDelta[0], gVsramLb[0], gVsramHb[0]);

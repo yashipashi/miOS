@@ -109,7 +109,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  *  or firmware. The rest are application contexts. The numbering
  *  is zero-based.
  */
-#if defined(SUPPORT_TRUSTED_DEVICE) || defined(PVR_XNU) /* mapple: FW contexts 0 and 7, see rgxdefs_km.h */
+#if defined(SUPPORT_TRUSTED_DEVICE) || defined(PVR_XNU) /* mios: FW contexts 0 and 7, see rgxdefs_km.h */
 #define MAX_RESERVED_FW_MMU_CONTEXT		(7)
 #else
 #define MAX_RESERVED_FW_MMU_CONTEXT		(6)

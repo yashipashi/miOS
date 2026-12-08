@@ -1,6 +1,6 @@
 /*
- * The realme 8i's Mali-G57 MC2 before any driver: what LK leaves (boot-arg mp_gpuprobe=1, link `gpu probe`) and the GPU
- * powered as LK left its supply (mp_gpuprobe=2, link `gpu power`): MFG0-3 on, mfgcfg set up, GPU_ID and SHADER_PRESENT
+ * The realme 8i's Mali-G57 MC2 before any driver: what LK leaves (boot-arg mi_gpuprobe=1, link `gpu probe`) and the GPU
+ * powered as LK left its supply (mi_gpuprobe=2, link `gpu power`): MFG0-3 on, mfgcfg set up, GPU_ID and SHADER_PRESENT
  * read, then its interrupts masked and the domains powered down again (MFGPLL and the rails stay as LK left them).
  * Never a PMIC write: VGPU and VSRAM_GPU stay at LK's levels, MFGPLL at LK's 300 MHz. Anything not as expected
  * refuses before the first write.
@@ -78,7 +78,7 @@ extern void delay(int usec);
 static inline uint32_t rd(uint64_t pa) { return ml_phys_read_word_64(pa); }
 static inline void wr(uint64_t pa, uint32_t v) { ml_phys_write_word_64(pa, v); }
 
-static int gProbe = -1;                         /* mp_gpuprobe=, read once */
+static int gProbe = -1;                         /* mi_gpuprobe=, read once */
 
 /* the reply so far is *p; a line that does not fit is cut, never written past end */
 #define SAY(...) do { \
@@ -143,7 +143,7 @@ static const struct { uint32_t set, sta, mask; } gProt[4] = {
 	{ PROT_SET, PROT_STA1, 0x02000000 }, { PROT1_SET, PROT1_STA1, 0x20000000 },
 };
 
-/* The domains off again, MFG3 to MFG0, as MappleGPU's mfgOff without its PLL and rail steps. false: something was left on. */
+/* The domains off again, MFG3 to MFG0, as MiOSGPU's mfgOff without its PLL and rail steps. false: something was left on. */
 static bool
 gpu_down(char **p, char *end)
 {
@@ -183,7 +183,7 @@ gpu_down(char **p, char *end)
 	return true;
 }
 
-/* Step 2: the four domains on (as MediaTek's power-domain driver and MappleGPU's mtcmosOn), then mfgcfg as gpufreq sets
+/* Step 2: the four domains on (as MediaTek's power-domain driver and MiOSGPU's mtcmosOn), then mfgcfg as gpufreq sets
  * it up, then the Mali's identity. */
 static void
 gpu_power(char **p, char *end)
@@ -257,7 +257,7 @@ mtk_gpu_probe_link(const char *args, char *out, size_t len)
 	char *p = out, *end = out + len;
 	if (gProbe < 0) {
 		int v = 0;
-		PE_parse_boot_argn_alias("mp_gpuprobe", "gpuprobe", &v, sizeof(v));
+		PE_parse_boot_argn_alias("mi_gpuprobe", "gpuprobe", &v, sizeof(v));
 		gProbe = v;
 	}
 	while (*args == ' ') {
@@ -269,7 +269,7 @@ mtk_gpu_probe_link(const char *args, char *out, size_t len)
 	} else if (strncmp(args, "power", 5) == 0 && gProbe >= 2) {
 		gpu_power(&p, end);
 	} else {
-		snprintf(p, end - p, "gpu: driver not running; gpu probe (boot-arg mp_gpuprobe=1), gpu power (mp_gpuprobe=2)\n");
+		snprintf(p, end - p, "gpu: driver not running; gpu probe (boot-arg mi_gpuprobe=1), gpu power (mi_gpuprobe=2)\n");
 	}
 }
 #endif /* DEVELOPMENT || DEBUG */

@@ -1,7 +1,7 @@
 /*
  * MT6855 (devonn): the SoC's SPMI master, the AP's path to its PMICs (MT6363 main PMIC, MT6369, MT6685).
  * Matches /arm-io/spmi ("mediatek,mt6855-spmi"): reg 0 = PMIF (0x1c804000), reg 1 = SPMI-MST (0x1c801000).
- * On by default (bus checked on devonn 25 Nov 2026); the boot-arg mp_spmi=0 switches it off. The ADT node:
+ * On by default (bus checked on devonn 25 Nov 2026); the boot-arg mi_spmi=0 switches it off. The ADT node:
  * device/motorola/devonn/adt.py (DEVONN_ADT_SPMI).
  *
  * Sources: the stock DT (spmi@1c804000: reg-names "pmif" / "spmimst", interrupts rcs_irq = EINT 222 level high on
@@ -20,7 +20,7 @@
  * Writes go only to the registers of gSpmiWritable below (refused and logged otherwise) and are read back.
  * Regulator voltage/enable registers are in it only where a driver asked for them (Wi-Fi), never written here.
  *
- * Children of the node (e.g. "mt6363-keys") are published as MappleDTNub nubs (MT6358PMIC.h). C API and slave ids:
+ * Children of the node (e.g. "mt6363-keys") are published as MiOSDTNub nubs (MT6358PMIC.h). C API and slave ids:
  * MTKSpmi.h. Link command "spmi SID ADDR [N]" (bsd/dev/usb_link.c) reads through it.
  */
 #include <pexpert/arm64/board_config.h>
@@ -33,7 +33,7 @@
 #include <pexpert/pexpert.h>
 
 #include "MTKSpmi.h"
-#include "MT6358PMIC.h"         /* MappleDTNub */
+#include "MT6358PMIC.h"         /* MiOSDTNub */
 #include <sys/sysctl.h>
 
 extern "C" void mt6855_cpufreq_start(void);                 /* osfmk/arm64/mt6855_cpufreq.c */
@@ -42,16 +42,16 @@ extern "C" void mtk_cam_start(void);                        /* bsd/dev/mtk_cam.c
 extern "C" void mtk_torch_start(void);                      /* bsd/dev/mtk_torch.c: the flash LED as a torch (AW36515 here) */
 extern "C" void mt6855_cpufreq_status(char *s, size_t len);
 
-/* sysctl kern.mapple_cpufreqhw: the MT6855 CPU governor's state (MT6855 only: it starts here) */
+/* sysctl kern.mios_cpufreqhw: the MT6855 CPU governor's state (MT6855 only: it starts here) */
 static int
-sysctl_mapple_cpufreqhw(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
+sysctl_mios_cpufreqhw(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
 {
 	char s[224];
 	mt6855_cpufreq_status(s, sizeof(s));
 	return SYSCTL_OUT(req, s, strlen(s) + 1);
 }
-SYSCTL_PROC(_kern, OID_AUTO, mapple_cpufreqhw, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
-    sysctl_mapple_cpufreqhw, "A", "MT6855 cpufreq-hw governor");
+SYSCTL_PROC(_kern, OID_AUTO, mios_cpufreqhw, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
+    sysctl_mios_cpufreqhw, "A", "MT6855 cpufreq-hw governor");
 
 #define PMIF_INIT_DONE          0x000
 #define PMIF_INF_EN             0x024
@@ -99,7 +99,7 @@ static const SpmiWritable gSpmiWritable[] = {
 	{ SPMI_SID_MT6363, MT6363_PSC_TOP_INT_CON0 + 1, SPMI_W_BITS, 0x3f, "psc int set" },
 	{ SPMI_SID_MT6363, MT6363_PSC_TOP_INT_CON0 + 2, SPMI_W_BITS, 0x3f, "psc int clr" },
 	{ SPMI_SID_MT6363, MT6363_PSC_TOP_INT_STATUS0, SPMI_W_BITS, 0x3f, "psc int status" },
-	/* GPU (PVRGPU.cpp, mp_pvr=2 and up): VGPU = MT6363 VBUCK5 (mt6363-regulator.h): its enable bit
+	/* GPU (PVRGPU.cpp, mi_pvr=2 and up): VGPU = MT6363 VBUCK5 (mt6363-regulator.h): its enable bit
 	 * (RG_BUCK_VBUCK5_EN 0x240 bit 5) and its voltage (RG_BUCK_VBUCK5_VOSEL 0x251, 0 V + 6.25 mV/step, linear range
 	 * 0..191; LK leaves 0x60 = 0.60 V). PVRGPU writes only 0x64 = 0.625 V there (gpufreq_mt6855.h OPP 36, 390 MHz). */
 	{ SPMI_SID_MT6363, 0x240, 0, 0x20, "VGPU (VBUCK5) en" },
@@ -150,17 +150,17 @@ static const SpmiWritable gSpmiWritable[] = {
 OSDefineMetaClassAndStructors(MTKSpmi, IOService);
 
 static MTKSpmi *gMTKSpmi;
-extern "C" int mapple_rtc_read(uint64_t *secs);
+extern "C" int mios_rtc_read(uint64_t *secs);
 static bool gMTKSpmiOff;
 
 bool
 MTKSpmi::start(IOService *provider)
 {
 	uint32_t on = 1;
-	PE_parse_boot_argn("mp_spmi", &on, sizeof(on));
+	PE_parse_boot_argn("mi_spmi", &on, sizeof(on));
 	if (!on) {
 		gMTKSpmiOff = true;
-		IOLog("SPMI: off (mp_spmi=0)\n");
+		IOLog("SPMI: off (mi_spmi=0)\n");
 		return false;
 	}
 	if (!IOService::start(provider)) {
@@ -211,16 +211,16 @@ MTKSpmi::start(IOService *provider)
 	}
 	gMTKSpmi = this;
 	uint64_t utc = 0;
-	if (mapple_rtc_read(&utc) == 0) {
+	if (mios_rtc_read(&utc) == 0) {
 		IOLog("RTC: MT6685 calendar %llu s since 1970 (UTC)\n", utc);
 		publishResource("IORTC");
 	}
 	registerService();
-	MappleDTNub::publishChildren(this, provider);
+	MiOSDTNub::publishChildren(this, provider);
 	mt6855_cpufreq_start();         /* CPU frequency (cpufreq-hw): MT6855 only, as this driver is */
-	mtk_scp_start();                /* the sensor hub on the SCP (mp_sensor_steps; MTKPwrap starts it on the MT6781) */
-	mtk_cam_start();                /* the cameras (mp_cam_steps; MTKPwrap starts them on the MT6781) */
-	mtk_torch_start();              /* the torch (mp_torch_steps; mtk_audio.c starts it on the MT6781) */
+	mtk_scp_start();                /* the sensor hub on the SCP (mi_sensor_steps; MTKPwrap starts it on the MT6781) */
+	mtk_cam_start();                /* the cameras (mi_cam_steps; MTKPwrap starts them on the MT6781) */
+	mtk_torch_start();              /* the torch (mi_torch_steps; mtk_audio.c starts it on the MT6781) */
 	return true;
 }
 

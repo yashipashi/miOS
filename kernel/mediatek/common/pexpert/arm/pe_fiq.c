@@ -19,7 +19,7 @@ MACHINE_TIMEOUT(gicr_wake_timeout_ns, "gicr-wake-timeout", GICR_WAKE_TIMEOUT_NS,
 
 #if defined(MT6781)
 /* Phone default; QEMU virt wires the architected virtual timer to INTID 27. */
-SECURITY_READ_ONLY_LATE(uint32_t) mapple_vtimer_intid = MAPPLE_VTIMER_INTID;
+SECURITY_READ_ONLY_LATE(uint32_t) mios_vtimer_intid = MIOS_VTIMER_INTID;
 #endif
 
 static vm_offset_t gicd_base;
@@ -114,9 +114,9 @@ pe_init_fiq()
 			if (intid < 16 || intid >= 32) {
 				panic("%s: virtual timer INTID %u is not a PPI", __func__, intid);
 			}
-			mapple_vtimer_intid = intid;
+			mios_vtimer_intid = intid;
 		}
-		kprintf("GIC: virtual timer INTID %u\n", mapple_vtimer_intid);
+		kprintf("GIC: virtual timer INTID %u\n", mios_vtimer_intid);
 #endif
 
 		vm_offset_t soc_base_phys = pe_arm_get_soc_base_phys();
@@ -175,7 +175,7 @@ pe_init_fiq()
 	for (unsigned int i = 0; i < 32; i += 4) {
 		gicr_write32(GICR_IPRIORITYR0 + i, 0xA0A0A0A0);
 	}
-	gicr_write32(GICR_ISENABLER0, (1U << mapple_vtimer_intid) | (1U << MAPPLE_IPI_SGI));
+	gicr_write32(GICR_ISENABLER0, (1U << mios_vtimer_intid) | (1U << MIOS_IPI_SGI));
 #else
 	// Configure timers and legacy FIQ to be group 0
 	gicr_write32(GICR_IGROUPR0, 0x81FFFFFF);

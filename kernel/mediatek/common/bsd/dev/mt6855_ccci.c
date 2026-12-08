@@ -2,31 +2,31 @@
  * MT6855 (devonn) modem, step 1: what LK left of the integrated MediaTek modem (MD1), and starting it up to its
  * first handshake and beyond (step B). USB link "md". Seen 25 Nov 2026: "md boot cycle" -> HS1 300 ms after
  * MD_KERNEL_BOOT_UP; HS1 answered; the MD's RPCs and ccci_fs requests over the CCIF rings, until it asserts in
- * NVRAM init for lack of a file server (mapple/cellular/PLAN.md, section 2b).
+ * NVRAM init for lack of a file server (mios/cellular/PLAN.md, section 2b).
  *
  * LK (lk.img: app_load_modem, ccci_main_img_parsing, apply_md_mpu_region_setting, ccci_apply_md_bank0_1_hw_remap,
  * ccci_md_power_on, ccci_let_md_go, "Trigger MD run") loads md1img (md1rom + md1drdi + md1dsp, each signed) into
  * memory it reserves, sets the EMI MPU and the MD bank remaps, powers the MD1 MTCMOS on and, it seems, lets the MD
  * run. It tells Linux through its own tree: /soc/mddriver "ccci,modem_info_v2" points at a tag list (memory layout,
  * shared memory, md_chk_hdr, ...). The shim leaves LK's tree address in the boot_args page (loader.c,
- * MAPPLE_LKDTB_OFF): it is outside XNU's RAM, so it is still intact here.
+ * MIOS_LKDTB_OFF): it is outside XNU's RAM, so it is still intact here.
  *
- * Boot-arg mp_md (default 0): 0 the "md" command only says it is off; 2 also allows "md boot" (below); 1 read only:
+ * Boot-arg mi_md (default 0): 0 the "md" command only says it is off; 2 also allows "md boot" (below); 1 read only:
  *   md [status]   /chosen ccci/md properties, the lk_info header, the tag list, /reserved-memory md nodes,
  *                 the SPM MD1 power state and the always-on CCIF/CLDMA status words (MD side never touched)
  *   md smc        ATF's view (MTK_SIP_KERNEL_CCCI_CONTROL MD_POWER_CONFIG queries 3, 2, 4)
  *   md ccif       AP and MD CCIF registers and the CCIF SRAM (clock may be gated: last)
- *   md boot [cycle] [data]  mp_md=2: start the MD (see md_boot); "cycle" with the MTCMOS off/on Linux does;
+ *   md boot [cycle] [data]  mi_md=2: start the MD (see md_boot); "cycle" with the MTCMOS off/on Linux does;
  *                 "data" also starts DPMAIF right after MD_KERNEL_BOOT_UP, as Linux does (mt6855_ccmni.c)
  *   md at CMD     an AT command on ttyC0 (CCCI_UART2) once the MD is ready; answers also in the log (MD: AT<)
  *   md data ...   DPMAIF + the pdp_ip0 interface (mt6855_ccmni.c: start, status, up ADDR, down)
  *   md mipc ...   MIPC on ttyCMIPC0 (mt6855_ccmni.c): sim, reg, sig, radio, data APN (brings pdp_ip0 up), down
- *   md prep       mp_md=2: only the shared-memory preparation of step B (rings, runtime data), MD untouched
+ *   md prep       mi_md=2: only the shared-memory preparation of step B (rings, runtime data), MD untouched
  *   md tags       the tag list (name, offset, size, small values inline)
  *   md tag NAME   hex of one tag's data (first 256 bytes)
  *   md dt PATH    every property of one node of LK's tree (e.g. /soc/mddriver, /chosen)
  *   md fs vol|ls P|stat P|cat P   the ccci_fs server's view (mt6855_ccci_fs.c): partitions, NVRAM files (read only)
- * Only "md boot" (mp_md=2) writes anything; "md smc" only asks ATF.
+ * Only "md boot" (mi_md=2) writes anything; "md smc" only asks ATF.
  */
 #if defined(ARM64_BOARD_CONFIG_MT6781)
 #include <stdbool.h>
@@ -59,12 +59,12 @@ extern int mt6855_receiver_activity(unsigned high[3], unsigned changes[3], unsig
 void mt6855_md_link(const char *args, char *out, size_t outLen);       /* bsd/dev/usb_link.c */
 extern kern_return_t thread_terminate(thread_t thread);
 
-#define MAPPLE_LKDTB_OFF        0x3f00          /* mapple/loader/shim/loader.c */
+#define MIOS_LKDTB_OFF        0x3f00          /* mios/loader/shim/loader.c */
 #define LKDTB_MAGIC             0x3142544448504d4dULL   /* "MMPHDTB1" */
 #define FDT_MAGIC               0xd00dfeed
 #define FDT_MAX                 (2u << 20)
 
-static LCK_GRP_DECLARE(md_grp, "mp_md");
+static LCK_GRP_DECLARE(md_grp, "mi_md");
 static LCK_MTX_DECLARE(md_lock, &md_grp);
 static uint32_t md_mode;
 static bool md_mode_read;
@@ -96,7 +96,7 @@ fdt_load(void)
 	if (fdt) {
 		return 0;
 	}
-	uint64_t ba = ((boot_args *)PE_state.bootArgs)->topOfKernelData - 0x4000 + MAPPLE_LKDTB_OFF;
+	uint64_t ba = ((boot_args *)PE_state.bootArgs)->topOfKernelData - 0x4000 + MIOS_LKDTB_OFF;
 	uint64_t magic = ml_phys_read_double_64(ba);
 	if (magic != LKDTB_MAGIC) {
 		return ENOENT;
@@ -454,7 +454,7 @@ ccif_status(void)
 }
 
 /*
- * "md boot" (mp_md=2): the rest of Linux's md_cd_power_on + md_cd_let_md_go for this generation (md_gen 6297,
+ * "md boot" (mi_md=2): the rest of Linux's md_cd_power_on + md_cd_let_md_go for this generation (md_gen 6297,
  * power_flow_config 2 = only SRCLKEN_O1_BIT; eccci/platform/md_sys1_platform.c), on the MD that LK left powered with
  * its BROM check passed (MD_CHECK_DONE 0). Linux powers the MD off and on once more before this (md_start_platform,
  * first boot); the MTCMOS and the PMIC rails are left as LK set them here. Steps:
@@ -485,7 +485,7 @@ ccif_sram_log(const char *why)
 }
 
 /*
- * Step B: answering handshake 1 and reading what the MD sends over the CCIF ring queues (mp_md=2, "md boot cycle").
+ * Step B: answering handshake 1 and reading what the MD sends over the CCIF ring queues (mi_md=2, "md boot cycle").
  * Facts: eccci ccci_modem.c (ccci_md_prepare_runtime_data, config_ap_side_feature), modem_sys1.c
  * (md_cd_send_runtime_data_v2, config_ap_runtime_data_v2_1), hif/ccci_hif_ccif.c (md_ccif_ring_buf_init, ring sizes
  * for md_gen 6295-6297, md_ccif_send), hif/ccci_ringbuf.c (ring and packet format), fsm/ccci_fsm.c (HS1/HS2).
@@ -989,7 +989,7 @@ md_end_handshake(void)
 	}
 }
 
-static LCK_GRP_DECLARE(ring_grp, "mp_md_ring");
+static LCK_GRP_DECLARE(ring_grp, "mi_md_ring");
 static LCK_MTX_DECLARE(ring_lock, &ring_grp);   /* the watch thread (FS, RPC) and the link (AT) both send */
 
 /* ccci_ringbuf_write: [AABBAABB][len][ccci_header + payload, padded to 8][CCDDEEFF x2]; payload of any length */
@@ -1728,7 +1728,7 @@ static struct mt6855_wds_link wds_link; /* protected by md_event_lock */
 static LCK_MTX_DECLARE(wds_transaction_lock, &md_grp);
 static int pdp_transport = -1;
 static uint32_t pdp_ipv4;
-static LCK_GRP_DECLARE(md_event_grp, "mp_md_events");
+static LCK_GRP_DECLARE(md_event_grp, "mi_md_events");
 static LCK_MTX_DECLARE(md_event_lock, &md_event_grp);
 static struct mt6855_wds_configuration wds_configured, wds_cleanup_pending;
 static unsigned wds_cleanup_retries;
@@ -2680,7 +2680,7 @@ md_boot(bool cycle, bool data)
 	uint32_t v;
 
 	if (md_mode < 2) {
-		OUT("md boot: needs mp_md=2\n");
+		OUT("md boot: needs mi_md=2\n");
 		return;
 	}
 	if (md_booted) {
@@ -2759,7 +2759,7 @@ md_mode_init(void)
 {
 	if (!md_mode_read) {
 		md_mode = 0;
-		(void)PE_parse_boot_argn("mp_md", &md_mode, sizeof(md_mode));
+		(void)PE_parse_boot_argn("mi_md", &md_mode, sizeof(md_mode));
 		md_mode_read = true;
 	}
 }
@@ -2856,7 +2856,7 @@ mt6855_md_link(const char *args, char *out, size_t outLen)
 	out[0] = 0;
 	md_mode_init();
 	if (md_mode == 0) {
-		OUT("md: off (boot-arg mp_md=1 for the read-only modem status)\n");
+		OUT("md: off (boot-arg mi_md=1 for the read-only modem status)\n");
 	} else if (md_mode >= 2 && !strcmp(args, "speech-check")) {
 		unsigned on = 0, off = 0;
 		int error = speech_check_locked(&on, &off);
@@ -2877,7 +2877,7 @@ mt6855_md_link(const char *args, char *out, size_t outLen)
 		thread_t t;
 		bool prep = args[0] == 'p';
 		if (md_mode < 2) {
-			OUT("md: needs mp_md=2\n");
+			OUT("md: needs mi_md=2\n");
 		} else if (kernel_thread_start(prep ? prep_thread : md_boot_thread,
 		    (void *)(uintptr_t)((!prep && strnstr(args, "cycle", 128) ? 1 : 0) | (!prep && strnstr(args, "data", 128) ? 2 : 0)),
 		    &t) == KERN_SUCCESS) {
@@ -2948,11 +2948,11 @@ md_service SYSCTL_HANDLER_ARGS
 	if (md_mode < 2) {
 		return ENXIO;
 	}
-	/* mp_mcell=0: the MappleCellular service steps aside (CommCenter owns pdp_ip0 through WDS). */
+	/* mi_mcell=0: the MiOSCellular service steps aside (CommCenter owns pdp_ip0 through WDS). */
 	static int mcell = -1;
 	if (mcell < 0) {
 		mcell = 1;
-		PE_parse_boot_argn("mp_mcell", &mcell, sizeof(mcell));
+		PE_parse_boot_argn("mi_mcell", &mcell, sizeof(mcell));
 	}
 	if (!mcell) {
 		return ENXIO;
@@ -3084,7 +3084,7 @@ md_service SYSCTL_HANDLER_ARGS
 	return SYSCTL_OUT(req, result, strlen(result) + 1);
 }
 
-SYSCTL_PROC(_kern, OID_AUTO, mapple_modem, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED,
+SYSCTL_PROC(_kern, OID_AUTO, mios_modem, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED,
     NULL, 0, md_service, "A", "Modem ready state and current call token");
 
 /*
@@ -3202,10 +3202,10 @@ wds_connect(const char *apn, uint32_t *handle)
 	int aid = -1;
 	if (!up) {
 		int helper = 1;
-		PE_parse_boot_argn("mp_mcell", &helper, sizeof(helper));
+		PE_parse_boot_argn("mi_mcell", &helper, sizeof(helper));
 		bool exclusive = !helper &&
 		    !voice_command_locked("AT+CGACT?", reply, sizeof(reply)) && wds_all_inactive(reply);
-		/* MediaTek activates a PDN only for an APN defined in a PDP context (the MappleCellular helper's
+		/* MediaTek activates a PDN only for an APN defined in a PDP context (the MiOSCellular helper's
 		 * "context" step); CID 1 is the Internet context, CID 0 stays the LTE attach profile. */
 		snprintf(command, sizeof(command), "AT+CGDCONT=1,\"IPV4V6\",\"%s\"", apn);
 		if (voice_command_locked(command, reply, sizeof(reply)))

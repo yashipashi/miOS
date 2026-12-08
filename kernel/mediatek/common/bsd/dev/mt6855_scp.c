@@ -4,15 +4,15 @@
  * asks for secure_dump); messages go through four mtk_mbox mailboxes, one fixed slot and doorbell bit per IPI; the
  * sensors speak MediaTek's "sensors-2.0" sensorhub protocol: small control/notify messages with a CRC-8 over their
  * first four bytes, and the samples in rings in the scp_share DRAM that LK reserves. What comes out goes to
- * iokit/Kernel/arm/hid/MappleSPU.cpp as the MT6781 hub's records (struct sh_record, its units), so the HID services
+ * iokit/Kernel/arm/hid/MiOSSPU.cpp as the MT6781 hub's records (struct sh_record, its units), so the HID services
  * and everything iOS sees stay as they are. mtk_scp.c hands over to this file when the ADT says the SoC is the MT6855.
  *
  * Facts from Motorola's MT6855 kernel (drivers/misc/mediatek/scp/rv, sensor/2.0/sensorhub, soc/mediatek/mtk-mbox.c),
- * the stock DT (scp@1c700000) and the stock scp.ko/sensorhub.ko; worked out in mapple/research/mt6855-scp-sensorhub.md.
+ * the stock DT (scp@1c700000) and the stock scp.ko/sensorhub.ko; worked out in mios/research/mt6855-scp-sensorhub.md.
  * Read on the phone (8 Dec 2026, before any of this ran): SRAM starts 03c0006f (a jump: the image is there), core0's
  * PC and DRAM_RESV are 0 (held in reset), every mailbox idle.
  *
- * mp_sensor_steps (as on the MT6781): 0 leaves the SCP alone, 1 only logs its state, 2 starts it and does the
+ * mi_sensor_steps (as on the MT6781): 0 leaves the SCP alone, 1 only logs its state, 2 starts it and does the
  * handshake (READY both ways, the rings, the time, the sensor list), 3 and up publish the HID services and run the
  * sensors they ask for.
  */
@@ -30,10 +30,10 @@
 #include "mtk_scp_hub.h"
 
 extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
-extern bool mapple_pa_in_hole(uint64_t pa);                                     /* osfmk/arm64/arm_vm_init.c */
-extern void mapple_spu_start(uint32_t steps);                                   /* MappleSPU.cpp */
-extern void mapple_spu_record(const struct sh_record *r, uint64_t ticks);       /* MappleSPU.cpp */
-extern void mapple_spu_tick(void);                                              /* MappleSPU.cpp */
+extern bool mios_pa_in_hole(uint64_t pa);                                     /* osfmk/arm64/arm_vm_init.c */
+extern void mios_spu_start(uint32_t steps);                                   /* MiOSSPU.cpp */
+extern void mios_spu_record(const struct sh_record *r, uint64_t ticks);       /* MiOSSPU.cpp */
+extern void mios_spu_tick(void);                                              /* MiOSSPU.cpp */
 extern kern_return_t thread_terminate(thread_t thread);
 
 bool mt6855_scp_detect(void);
@@ -109,7 +109,7 @@ static uint8_t ack[8], seq;
 static uint32_t gain[TYPES];
 static uint32_t said, notifies, records, by_type[TYPES], bad;
 static uint64_t hz;
-static LCK_GRP_DECLARE(scp55_grp, "mp_scp55");
+static LCK_GRP_DECLARE(scp55_grp, "mi_scp55");
 static LCK_SPIN_DECLARE(want55_lock, &scp55_grp);
 static struct {
 	uint32_t period_us, latency_us;
@@ -171,7 +171,7 @@ pause_ms(uint32_t ms)
 /*
  * Keep it awake around a send: 0xA0 | (1 << which) to INFRA_IRQ_SET, wait while it takes it, then always clear
  * (scp_awake.c), as Linux's IPI layer does around every send. Without it the core, asleep in WFI, never takes a doorbell
- * (devonn, 8 Dec 2026: one control message answered, the next never taken). mp_scp55_awake=0 leaves it out.
+ * (devonn, 8 Dec 2026: one control message answered, the next never taken). mi_scp55_awake=0 leaves it out.
  */
 static uint32_t use_awake = 1;
 
@@ -337,7 +337,7 @@ drain(uint32_t wp)
 			    (int32_t)get32(it + 12), (int32_t)get32(it + 16), (int32_t)get32(it + 20), g);
 		}
 		if (steps >= 3) {
-			mapple_spu_record(&s, now);
+			mios_spu_record(&s, now);
 		}
 	}
 	wr(r, 0, rp);
@@ -573,7 +573,7 @@ worker(__unused void *arg, __unused wait_result_t w)
 		goto out;
 	}
 	if (steps >= 3) {
-		mapple_spu_start(steps);
+		mios_spu_start(steps);
 	}
 	if (rd(core0, 0x80) == 0 && rd(core0, 0x44) == 0) {
 		uint64_t r = smc(SMC_SCP_CONTROL, SCP_OP_RESET_RELEASE);
@@ -607,7 +607,7 @@ worker(__unused void *arg, __unused wait_result_t w)
 	 */
 	{
 		uint32_t mode = SCP_SLEEP_OFF;
-		(void)PE_parse_boot_argn("mp_scp55_sleep", &mode, sizeof(mode));
+		(void)PE_parse_boot_argn("mi_scp55_sleep", &mode, sizeof(mode));
 		uint32_t d[2] = { mode, 0 };
 		if (mode != 99) {
 			bool sent = send_on(MB_SLEEP, PIN_SLEEP_OUT, SLOT_SLEEP_OUT, d, sizeof(d));
@@ -628,7 +628,7 @@ worker(__unused void *arg, __unused wait_result_t w)
 	printf("scp55: sensor hub ready\n");
 	{
 		uint32_t probe = 0;
-		(void)PE_parse_boot_argn("mp_scp55_probe", &probe, sizeof(probe));
+		(void)PE_parse_boot_argn("mi_scp55_probe", &probe, sizeof(probe));
 		for (uint32_t i = 0; i < probe; i++) {
 			timesync();     /* harmless: does a second message get through at all? */
 			pause_ms(300);
@@ -653,7 +653,7 @@ worker(__unused void *arg, __unused wait_result_t w)
 		if (now - last_tick > hz) {
 			last_tick = now;
 			if (steps >= 3) {
-				mapple_spu_tick();
+				mios_spu_tick();
 			}
 			uint32_t secs = (uint32_t)((now - up) / hz);
 			if ((secs < 20 || secs % 60 == 0) && records != said_records) {
@@ -692,12 +692,12 @@ mt6855_scp_start(uint32_t s)
 
 	steps = s;
 	hz = __builtin_arm_rsr64("CNTFRQ_EL0");
-	(void)PE_parse_boot_argn("mp_scp55_awake", &use_awake, sizeof(use_awake));
-	printf("scp55: MT6855 sensor hub, mp_sensor_steps=%u\n", steps);
+	(void)PE_parse_boot_argn("mi_scp55_awake", &use_awake, sizeof(use_awake));
+	printf("scp55: MT6855 sensor hub, mi_sensor_steps=%u\n", steps);
 	if (steps == 0) {
 		return;
 	}
-	if (!mapple_pa_in_hole(SHARE_PA) || !mapple_pa_in_hole(SHARE_PA + 0x8a0000 - 1)) {
+	if (!mios_pa_in_hole(SHARE_PA) || !mios_pa_in_hole(SHARE_PA + 0x8a0000 - 1)) {
 		printf("scp55: scp_share %#llx is not outside XNU's memory: left alone\n", SHARE_PA);
 		return;
 	}

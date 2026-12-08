@@ -84,7 +84,7 @@ MT6358Keys::start(IOService *provider)
 	for (unsigned int k = 0; k < PMIC_KEYS; k++) {
 		fDown[k] = (top & kKeyDebBit[k]) == 0;
 	}
-	IOReturn ret = fPMIC->registerGroupInterrupt(kMapplePMICGroupPSC, 0,
+	IOReturn ret = fPMIC->registerGroupInterrupt(kMiOSPMICGroupPSC, 0,
 	    MT6358_PMIC_PSC_PWRKEY | MT6358_PMIC_PSC_HOMEKEY | MT6358_PMIC_PSC_PWRKEY_R | MT6358_PMIC_PSC_HOMEKEY_R,
 	    this, &MT6358Keys::pmicInterrupt);
 	IOLog("PMIC KEYS: power -> 0x%x, home -> 0x%x, topstatus 0x%04x (%d)\n",

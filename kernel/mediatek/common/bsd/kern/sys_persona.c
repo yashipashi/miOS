@@ -506,11 +506,11 @@ persona(__unused proc_t p, struct persona_args *pargs, __unused int32_t *retval)
 		break;
 	}
 
-	/* mp_persona_log=1: every call, its persona id, type and name (after the call: what info and find returned) */
+	/* mi_persona_log=1: every call, its persona id, type and name (after the call: what info and find returned) */
 	static int log = -1;
 	if (log < 0) {
 		int v = 0;
-		PE_parse_boot_argn("mp_persona_log", &v, sizeof(v));
+		PE_parse_boot_argn("mi_persona_log", &v, sizeof(v));
 		log = v;
 	}
 	if (log > 0) {

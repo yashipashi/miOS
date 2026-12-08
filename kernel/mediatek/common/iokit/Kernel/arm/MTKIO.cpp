@@ -30,7 +30,7 @@
 
 OSDefineMetaClassAndStructors(MTKGPIO, IOService);
 
-static MTKGPIO *gMappleGPIO;
+static MTKGPIO *gMiOSGPIO;
 static MTKI2C *gDevonnBacklightBus;
 
 bool
@@ -49,7 +49,7 @@ MTKGPIO::start(IOService *provider)
 		fOutputs->retain();
 	}
 	IOLog("GPIO: %u output pins allowed\n", fOutputs ? fOutputs->getLength() / 4 : 0);
-	gMappleGPIO = this;
+	gMiOSGPIO = this;
 	registerService();
 	return true;
 }
@@ -57,10 +57,10 @@ MTKGPIO::start(IOService *provider)
 MTKGPIO *
 MTKGPIO::wait(void)
 {
-	for (int i = 0; i < 100 && gMappleGPIO == NULL; i++) {
+	for (int i = 0; i < 100 && gMiOSGPIO == NULL; i++) {
 		IOSleep(50);
 	}
-	return gMappleGPIO;
+	return gMiOSGPIO;
 }
 
 bool
@@ -148,11 +148,11 @@ MTKGPIO::getInput(uint32_t pin, bool *high)
 
 OSDefineMetaClassAndStructors(MTKI2C, IOService);
 
-#define MAPPLE_I2C_BUSES          10
+#define MIOS_I2C_BUSES          10
 #define IMP_CG_STA              0xe00   /* clk-mt6781.c imp_cg_regs: 1 = gated */
 #define IMP_CG_CLR              0xe04
 
-static MTKI2C *gMappleI2C[MAPPLE_I2C_BUSES];
+static MTKI2C *gMiOSI2C[MIOS_I2C_BUSES];
 
 static uint32_t
 dtU32(IOService *provider, const char *key, uint32_t dflt)
@@ -203,7 +203,7 @@ MTKI2C::calcSpeed(uint32_t srcHz, uint32_t speedHz, uint32_t *step, uint32_t *sa
 bool
 MTKI2C::start(IOService *provider)
 {
-	/* A bus whose node names a boot-arg in "enable-boot-arg" (devonn's I2C5, mp_bat) is left untouched without it. */
+	/* A bus whose node names a boot-arg in "enable-boot-arg" (devonn's I2C5, mi_bat) is left untouched without it. */
 	const OSData *gate = OSDynamicCast(OSData, provider->getProperty("enable-boot-arg"));
 	if (gate != NULL && gate->getLength() > 1 && gate->getLength() < 32) {
 		char name[32] = {};
@@ -232,7 +232,7 @@ MTKI2C::start(IOService *provider)
 	fSlaveAddressReg = compatible && compatible->getLength() >= sizeof(mt6983) &&
 	    memcmp(compatible->getBytesNoCopy(), mt6983, sizeof(mt6983)) == 0 ?
 	    I2C_SLAVE_ADDR1 : I2C_SLAVE_ADDR;
-	if (fBusId >= MAPPLE_I2C_BUSES) {
+	if (fBusId >= MIOS_I2C_BUSES) {
 		IOLog("I2C: bad bus-id %u\n", fBusId);
 		return false;
 	}
@@ -280,45 +280,45 @@ MTKI2C::start(IOService *provider)
 	fInterrupt->enable();
 	IOLog("I2C: %s (bus %u), source %u Hz, %u Hz: timing 0x%04x ltiming 0x%04x hw_timeout 0x%04x\n",
 	    provider->getName(), fBusId, fSrcHz, fSpeedHz, fTiming, fLTiming, fHWTimeout);
-	gMappleI2C[fBusId] = this;
+	gMiOSI2C[fBusId] = this;
 	if (fBusId == 6 && dtU32(provider, "devonn-backlight-address", 0) == 0x36)
 		gDevonnBacklightBus = this;
 	registerService();
-	MappleDTNub::publishChildren(this, provider);
+	MiOSDTNub::publishChildren(this, provider);
 	return true;
 }
 
 MTKI2C *
 MTKI2C::wait(uint32_t busId)
 {
-	if (busId >= MAPPLE_I2C_BUSES) {
+	if (busId >= MIOS_I2C_BUSES) {
 		return NULL;
 	}
-	for (int i = 0; i < 100 && gMappleI2C[busId] == NULL; i++) {
+	for (int i = 0; i < 100 && gMiOSI2C[busId] == NULL; i++) {
 		IOSleep(50);
 	}
-	return gMappleI2C[busId];
+	return gMiOSI2C[busId];
 }
 
 /* bsd/dev/mtk_audio.c: a pin from the device tree's "output-pins" driven (the speaker amplifier's). */
 extern "C" int
-mapple_gpio_set(uint32_t pin, int high)
+mios_gpio_set(uint32_t pin, int high)
 {
-	if (gMappleGPIO == NULL) {
+	if (gMiOSGPIO == NULL) {
 		return -1;
 	}
-	return gMappleGPIO->setOutput(pin, high != 0) == kIOReturnSuccess ? 0 : -2;
+	return gMiOSGPIO->setOutput(pin, high != 0) == kIOReturnSuccess ? 0 : -2;
 }
 
 /* bsd/dev/mtk_cam.c: a pin's level as read (DIN). */
-extern "C" int mapple_gpio_get(uint32_t pin, int *high);
+extern "C" int mios_gpio_get(uint32_t pin, int *high);
 
 extern "C" int
-mapple_gpio_get(uint32_t pin, int *high)
+mios_gpio_get(uint32_t pin, int *high)
 {
 	bool level = false;
 
-	if (gMappleGPIO == NULL || gMappleGPIO->getInput(pin, &level) != kIOReturnSuccess) {
+	if (gMiOSGPIO == NULL || gMiOSGPIO->getInput(pin, &level) != kIOReturnSuccess) {
 		return -1;
 	}
 	*high = level;
@@ -326,14 +326,14 @@ mapple_gpio_get(uint32_t pin, int *high)
 }
 
 /*
- * mp_bl=1 (MappleFramebuffer.cpp, no DSI): iOS's level as the LED driver's own 11-bit brightness, which is how the
+ * mi_bl=1 (MiOSFramebuffer.cpp, no DSI): iOS's level as the LED driver's own 11-bit brightness, which is how the
  * stock kernel dims this panel (devonn-display.dtsi: mtk_leds "mediatek,i2c-leds", led_mode 6, max 2047, default
  * 1810; aw99703,using-lsb / ktd,using-lsb). The register pairs are those the vendor init sequences leave out:
  * AW99703 (ID 0x03) LSB 0x06 [2:0], MSB 0x07; KTD3136 (ID 0x18) LSB 0x04 [2:0], MSB 0x05. 0 = written, < 0 = not.
  * Called only on the framebuffer work loop.
  */
-extern "C" int mapple_devonn_backlight_level(uint32_t level);
-extern "C" int mapple_devonn_backlight_level(uint32_t level)
+extern "C" int mios_devonn_backlight_level(uint32_t level);
+extern "C" int mios_devonn_backlight_level(uint32_t level)
 {
 	static uint8_t lsb;     /* 0: not known yet */
 	static bool unsupported, said;
@@ -357,7 +357,7 @@ extern "C" int mapple_devonn_backlight_level(uint32_t level)
 	    gDevonnBacklightBus->transfer(addr, hi, 2, nullptr, 0) != kIOReturnSuccess) return -2;
 	if (!said) {
 		said = true;
-		IOLog("FB: backlight level: first write %u through the LED driver (mp_bl=1)\n", level);
+		IOLog("FB: backlight level: first write %u through the LED driver (mi_bl=1)\n", level);
 	}
 	return 0;
 }
@@ -366,8 +366,8 @@ extern "C" int mapple_devonn_backlight_level(uint32_t level)
  * current, ramp and brightness. Save and restore just the mode bits on
  * sleep and wake. Both board variants use address 0x36 and mode register 2,
  * with different device IDs and enable-bit layouts. */
-extern "C" void mapple_devonn_backlight_sleep(bool sleep);
-extern "C" void mapple_devonn_backlight_sleep(bool sleep)
+extern "C" void mios_devonn_backlight_sleep(bool sleep);
+extern "C" void mios_devonn_backlight_sleep(bool sleep)
 {
 	static bool sleeping, unsupported, savedValid, stateKnown = true;
 	static uint8_t saved, mask;
@@ -404,18 +404,18 @@ extern "C" void mapple_devonn_backlight_sleep(bool sleep)
 
 /* USB link "i2c"/"i2c8" commands (bsd/dev/usb_link.c): one transaction on a bus. */
 extern "C" int
-mapple_i2c_xfer_bus(uint32_t bus, uint8_t addr, const uint8_t *wbuf, uint32_t wlen, uint8_t *rbuf, uint32_t rlen)
+mios_i2c_xfer_bus(uint32_t bus, uint8_t addr, const uint8_t *wbuf, uint32_t wlen, uint8_t *rbuf, uint32_t rlen)
 {
-	if (bus >= MAPPLE_I2C_BUSES || gMappleI2C[bus] == NULL) {
+	if (bus >= MIOS_I2C_BUSES || gMiOSI2C[bus] == NULL) {
 		return -1;
 	}
-	return gMappleI2C[bus]->transfer(addr, wbuf, wlen, rbuf, rlen) == kIOReturnSuccess ? 0 : -2;
+	return gMiOSI2C[bus]->transfer(addr, wbuf, wlen, rbuf, rlen) == kIOReturnSuccess ? 0 : -2;
 }
 
 extern "C" int
-mapple_i2c_xfer(uint8_t addr, const uint8_t *wbuf, uint32_t wlen, uint8_t *rbuf, uint32_t rlen)
+mios_i2c_xfer(uint8_t addr, const uint8_t *wbuf, uint32_t wlen, uint8_t *rbuf, uint32_t rlen)
 {
-	return mapple_i2c_xfer_bus(0, addr, wbuf, wlen, rbuf, rlen);
+	return mios_i2c_xfer_bus(0, addr, wbuf, wlen, rbuf, rlen);
 }
 
 void

@@ -1,7 +1,7 @@
 /*
  * MT6855 (devonn): Imagination PowerVR BXM-8-256 (BVNC 35.3.408.101, Volcanic architecture, META MTP219 firmware
  * processor), bring-up step 1: power the MFG domain up and read the core's ID registers.
- * Matches /arm-io/rgx ("mediatek,mt6855-rgx", device/motorola/devonn/adt.py). Off unless the boot-arg mp_pvr=1.
+ * Matches /arm-io/rgx ("mediatek,mt6855-rgx", device/motorola/devonn/adt.py). Off unless the boot-arg mi_pvr=1.
  *
  * ADT reg: 0 RGX (0x13000000), 1 SPM / SLEEP (0x1c001000), 2 MFG_RPC (0x13f90000), 3 MFG_PLL (0x13fa0000),
  * 4 MFG_TOP_CONFIG (0x13fbf000), 5 INFRACFG_AO (0x10001000). interrupts: SPI 0x10d level high (not used yet).
@@ -12,7 +12,7 @@
  * copied). The stock phone runs the EB path (GPUEB firmware powers the GPU on IPI); this driver does what the AP
  * path does instead:
  *   VGPU    MT6363 VBUCK5 (SPMI slave 4): EN 0x240 bit 5, VOSEL 0x251 (6.25 mV/step from 0 V). Read through
- *           MTKSpmi; enabled with mp_pvr>=2 only at a VOSEL between 0.55 and 0.80 V; set to 0.625 V for the OPP (>=3).
+ *           MTKSpmi; enabled with mi_pvr>=2 only at a VOSEL between 0.55 and 0.80 V; set to 0.625 V for the OPP (>=3).
  *   AOC     SPM_SEMA_M4 0x6ac bit 0 (write 1 to take, 1 again to give), SOC_BUCK_ISO_CON 0xf30: clear bit 9
  *           (AOC_VGPU_SRAM_ISO_DIN) then bit 10 (AOC_VGPU_SRAM_LATCH_ENB).
  *   MTCMOS  MFG0 PWR_CON 0xeb8 (left on by LK/ATF), MFG1 0xebc, MFG2 0xec0 (MFG2+ by the GPU's HWAPM):
@@ -31,7 +31,7 @@
  * MFG1/2 = 0x00001112 (off), SOC_BUCK_ISO_CON = 0x00011711 (AOC isolated), MFGPLL off, mux on sub. Setting
  * MFG1's ON/ON_2ND with VBUCK5 untouched gave no ack (VGPU off?), hence the VGPU step.
  *
- * Boot-arg mp_pvr=N (0 = off, the default; the boot-args line is near XNU's 607-character limit, hence one
+ * Boot-arg mi_pvr=N (0 = off, the default; the boot-args line is near XNU's 607-character limit, hence one
  * number): 1 = power and ID read with VGPU as LK left it, 2 = also enable VGPU (VBUCK5), 3 = also the lowest OPP
  * (VGPU 0.625 V, MFGPLL 390 MHz, GPU muxed to it, ID read again), 4 = also the GPU MMU + META DMA test,
  * 5 = the DRAM-write ladder: the DMA test after each candidate fix in turn (cumulative), stopping at the first
@@ -40,7 +40,7 @@
  * 7 = let GPUEB do it: tinysys mailbox IPI_ID_GPUFREQ CMD_INIT_SHARED_MEM + CMD_POWER_CONTROL(1), then the DMA test,
  * 8 = GPUEB power-on + DVFS (fixed OPP 36), MIU/EMI MPU violation registers decoded and cleared around each test,
  *     a physical-address sweep of the GPU writes, then the secure-attribute steps (session8()).
- * mp_pvr_off=1 powers MFG1 down again at the end (default: left on for link peeks).
+ * mi_pvr_off=1 powers MFG1 down again at the end (default: left on for link peeks).
  *
  * What GPUEB does (its firmware: the "gpueb" partition of the stock image, MTK image "tinysys-gpueb-RV33_A",
  * RISC-V code at GPUEB address 0 = AP 0x13c40000; disassembled 25 Nov 2026, scratchpad gpu/eb/seg0.ann):
@@ -158,7 +158,7 @@ private:
 	bool ebIpi(const uint32_t msg[8], uint32_t reply[8], uint32_t timeoutUs);
 	bool ebPowerOn(void);
 	void diagDump(const char *when);
-	/* mp_pvr=8 (29 Nov 2026): MIU MPU violations, GPUEB DVFS, physical-address sweep */
+	/* mi_pvr=8 (29 Nov 2026): MIU MPU violations, GPUEB DVFS, physical-address sweep */
 	void miuDump(const char *when);
 	void miuClear(void);
 	void cfgDump(const char *name, uint64_t pa, uint32_t len);
@@ -274,7 +274,7 @@ PVRGPU::vgpu(bool allowEnable)
 	int e1 = mtk_spmi_read(SPMI_SID_MT6363, MT6363_VBUCK5_EN, &en);
 	int e2 = mtk_spmi_read(SPMI_SID_MT6363, MT6363_VBUCK5_VOSEL, &vosel);
 	if (e1 != 0 || e2 != 0) {
-		IOLog("PVR: VGPU (MT6363 VBUCK5): unreadable (SPMI %d/%d; needs the spmi node and mp_spmi=1)\n", e1, e2);
+		IOLog("PVR: VGPU (MT6363 VBUCK5): unreadable (SPMI %d/%d; needs the spmi node and mi_spmi=1)\n", e1, e2);
 		return false;
 	}
 	bool on = (en & MT6363_VBUCK5_EN_BIT) != 0;
@@ -284,7 +284,7 @@ PVRGPU::vgpu(bool allowEnable)
 		return true;
 	}
 	if (!allowEnable) {
-		IOLog("PVR: VGPU is off; mp_pvr=2 would enable it\n");
+		IOLog("PVR: VGPU is off; mi_pvr=2 would enable it\n");
 		return false;
 	}
 	if (VGPU_UV(vosel) < VGPU_MIN_OK_UV || VGPU_UV(vosel) > VGPU_MAX_OK_UV) {
@@ -919,8 +919,8 @@ PVRGPU::dmaProbe(const char *tag)
 }
 
 /*
- * mp_pvr>=5: the candidate fixes for "GPU writes never reach DRAM", cumulative, the DMA test after each one; stops
- * at the first that passes. Order: cheapest and most likely first (analysis in mapple/gpu/powervr/PLAN.md section 7).
+ * mi_pvr>=5: the candidate fixes for "GPU writes never reach DRAM", cumulative, the DMA test after each one; stops
+ * at the first that passes. Order: cheapest and most likely first (analysis in mios/gpu/powervr/PLAN.md section 7).
  */
 void
 PVRGPU::writeLadder(void)
@@ -1073,7 +1073,7 @@ PVRGPU::readId(void)
 }
 
 /*
- * mp_pvr=8 (after the 29 Nov 2026 session: GPUEB mailbox works; after GPUEB's power-on the MIU MPU write-violation
+ * mi_pvr=8 (after the 29 Nov 2026 session: GPUEB mailbox works; after GPUEB's power-on the MIU MPU write-violation
  * registers held 00000204 00000000 0000c3a5 00004000 00000001 0000004c, and GPUEB's shared status stayed 0).
  * MIU MPU (stock DT miu_mpu@10352000, "mediatek,common-miumpu"): write-violation set 0x1c0.. (0x1c0 control/status,
  * clear = write 1 then 0), read set 0x3c0..; the stock emi-mpu-hook-v1.ko reads 0x1d0 / 0x3d0 as the error case,
@@ -1527,7 +1527,7 @@ void
 PVRGPU::session8Thread(void *arg, wait_result_t)
 {
 	uint32_t delayMs = 40000;
-	PE_parse_boot_argn("mp_pvr_delay", &delayMs, sizeof(delayMs));
+	PE_parse_boot_argn("mi_pvr_delay", &delayMs, sizeof(delayMs));
 	IOLog("PVR: session %u in %u ms\n", ((PVRGPU *)arg)->fLevel, delayMs);
 	IOSleep(delayMs);
 	((PVRGPU *)arg)->session8();
@@ -1547,7 +1547,7 @@ PVRGPU::session8(void)
 		dumpState("GPUEB power on");
 		ebDvfs();
 	} else {
-		IOLog("PVR: GPUEB path failed: our own power-on (as mp_pvr=6)\n");
+		IOLog("PVR: GPUEB path failed: our own power-on (as mi_pvr=6)\n");
 		fLevel = 6;
 		if (!powerUp()) {
 			return;
@@ -1652,7 +1652,7 @@ PVRGPU::session8(void)
 	diagDump(res > 0 ? "pass" : "fail");
 }
 
-/* VGPU, AOC, MFG1 (SPM, or MFG_RPC with mp_pvr=6), MFG_TOP, the clock (mp_pvr>=3). */
+/* VGPU, AOC, MFG1 (SPM, or MFG_RPC with mi_pvr=6), MFG_TOP, the clock (mi_pvr>=3). */
 bool
 PVRGPU::powerUp(void)
 {
@@ -1694,9 +1694,9 @@ bool
 PVRGPU::start(IOService *provider)
 {
 	uint32_t on = 0, offAfter = 0;
-	PE_parse_boot_argn("mp_pvr", &on, sizeof(on));
+	PE_parse_boot_argn("mi_pvr", &on, sizeof(on));
 	uint32_t gpueb = 0;
-	PE_parse_boot_argn("mp_gpueb", &gpueb, sizeof(gpueb));
+	PE_parse_boot_argn("mi_gpueb", &gpueb, sizeof(gpueb));
 	if (gpueb) {
 		if (gpueb > 3 || on || !IOService::start(provider)) return false;
 		gpueb_td.selected = gpueb == 3;
@@ -1715,7 +1715,7 @@ PVRGPU::start(IOService *provider)
 	}
 	fLevel = on;
 	fClockKhz = 26000;
-	PE_parse_boot_argn("mp_pvr_off", &offAfter, sizeof(offAfter));
+	PE_parse_boot_argn("mi_pvr_off", &offAfter, sizeof(offAfter));
 	if (!IOService::start(provider)) {
 		return false;
 	}
@@ -1752,7 +1752,7 @@ PVRGPU::start(IOService *provider)
 				writeLadder();
 			}
 		} else {
-			IOLog("PVR: GPUEB path failed: our own power-on (as mp_pvr=6) instead\n");
+			IOLog("PVR: GPUEB path failed: our own power-on (as mi_pvr=6) instead\n");
 			fLevel = 6;
 		}
 	}
@@ -1761,7 +1761,7 @@ PVRGPU::start(IOService *provider)
 			return false;
 		}
 		if (fLevel == 4) {
-			(void)dmaProbe("mp_pvr=4");
+			(void)dmaProbe("mi_pvr=4");
 		} else if (fLevel >= 5) {
 			writeLadder();
 		}

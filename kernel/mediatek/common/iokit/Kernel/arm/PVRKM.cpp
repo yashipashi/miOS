@@ -2,10 +2,10 @@
  * MT6855 (devonn): IOKit side of the PowerVR DDK km port (kernel/mediatek/common/gpu/pvr, pvrsrvkm 1.15@6133110).
  *
  * Matches the PVRGPU service once PVRGPU.cpp has powered the GPU and called registerService(). Off unless the
- * boot-arg mp_pvrkm is set: 1 = full (the firmware boots on the first open of /dev/dri/renderD128), 2 =
+ * boot-arg mi_pvrkm is set: 1 = full (the firmware boots on the first open of /dev/dri/renderD128), 2 =
  * connect-only (services up and connections accepted, the firmware is never booted: for testing the bridge
  * while GPU writes to DRAM do not work, PLAN.md §7), 3 = initialise without firmware (FW memory, heaps and shaders
- * set up, META never started: userland gets as far as vkCreateDevice). mp_pvrkm_mb=N gives the km an N MiB physically contiguous
+ * set up, META never started: userland gets as far as vkCreateDevice). mi_pvrkm_mb=N gives the km an N MiB physically contiguous
  * carve-out for an LMA heap instead of OS pages (UMA, the default).
  *
  * Interface used from PVRGPU (PVRGPU.h, owned by the PVRGPU helper): pvrgpu_get_info (register bank, its
@@ -26,8 +26,8 @@
 #include <pexpert/pexpert.h>
 
 #include "PVRGPU.h"
-#include "MappleSurface.h"
-#include "MappleGPU.h" /* the shared IOAcceleratorES discovery superclass */
+#include "MiOSSurface.h"
+#include "MiOSGPU.h" /* the shared IOAcceleratorES discovery superclass */
 #include "../../../gpu/pvr/xnu/pvr_xnu_os.h"
 #include "../../../gpu/pvr/xnu/pvr_trusted.h"
 #include "../../../gpu/pvr/xnu/pvr_xnu_entry.h"
@@ -61,7 +61,7 @@ struct PVRMap {
 static PVRMap *gMaps;
 
 struct PVRSharedSurface {
-    MappleSurface *surface;
+    MiOSSurface *surface;
     IOMemoryDescriptor *memory;
     IOMemoryMap *mapping;
     uintptr_t address;
@@ -70,7 +70,7 @@ struct PVRSharedSurface {
 	volatile uint32_t refs;
 };
 
-class PVRSurfaceFence : public MappleSurfaceFence {
+class PVRSurfaceFence : public MiOSSurfaceFence {
 	OSDeclareDefaultStructors(PVRSurfaceFence);
 public:
 	void *value;
@@ -83,9 +83,9 @@ public:
 		int result = await(value, ms);
 		return result == 0 ? kIOReturnSuccess : (result == ETIMEDOUT ? kIOReturnTimeout : kIOReturnError);
 	}
-	void free() APPLE_KEXT_OVERRIDE { if (value) drop(value); MappleSurfaceFence::free(); }
+	void free() APPLE_KEXT_OVERRIDE { if (value) drop(value); MiOSSurfaceFence::free(); }
 };
-OSDefineMetaClassAndStructors(PVRSurfaceFence, MappleSurfaceFence);
+OSDefineMetaClassAndStructors(PVRSurfaceFence, MiOSSurfaceFence);
 
 class PVRKM : public IOService {
 	OSDeclareDefaultStructors(PVRKM);
@@ -138,12 +138,12 @@ PVRKM::start(IOService *provider)
 	uint32_t mode = 0, mb = 0;
 	struct pvrgpu_info info;
 
-	PE_parse_boot_argn("mp_pvrkm", &mode, sizeof(mode));
+	PE_parse_boot_argn("mi_pvrkm", &mode, sizeof(mode));
 	if (mode != 1 || !IOService::start(provider)) {
 		return false;
 	}
 	if (pvrgpu_get_info(&info) != 0 || info.regs_va == 0 || !info.trusted_pa || !info.trusted_size) {
-		IOLog("PVRKM: PVRGPU has no powered GPU (mp_pvr?): km not started\n");
+		IOLog("PVRKM: PVRGPU has no powered GPU (mi_pvr?): km not started\n");
 		return false;
 	}
 	gMapLock = IOLockAlloc();
@@ -156,14 +156,14 @@ PVRKM::start(IOService *provider)
 	gPlat.core_clock_hz = info.clock_khz * 1000;
 	gPlat.client_page_shift = PAGE_SHIFT;
 	uint32_t guest4k = 0;
-	if (PE_parse_boot_argn("mp_4k", &guest4k, sizeof(guest4k)) && guest4k == 1) {
+	if (PE_parse_boot_argn("mi_4k", &guest4k, sizeof(guest4k)) && guest4k == 1) {
 		gPlat.client_page_shift = 12;
 		IOLog("PVRKM: 4 KiB Android/DDK pages over 16 KiB native allocations\n");
 	}
 	uint32_t apm = 0;
-	if (PE_parse_boot_argn("mp_apm", &apm, sizeof(apm))) {
+	if (PE_parse_boot_argn("mi_apm", &apm, sizeof(apm))) {
 		if (apm < 3 || apm > 100) {
-			IOLog("PVRKM: mp_apm must be 3..100 ms; using factory timing\n");
+			IOLog("PVRKM: mi_apm must be 3..100 ms; using factory timing\n");
 		} else {
 			gPlat.active_pm_latency_ms = apm;
 			IOLog("PVRKM: firmware idle-to-power-down delay %u ms\n", apm);
@@ -171,7 +171,7 @@ PVRKM::start(IOService *provider)
 	}
 	gPlat.os_device = this;
 
-	PE_parse_boot_argn("mp_pvrkm_mb", &mb, sizeof(mb));
+	PE_parse_boot_argn("mi_pvrkm_mb", &mb, sizeof(mb));
 	for (; mb >= 16; mb /= 2) {
 		gCarve = allocDeviceBuffer((vm_size_t)mb << 20,
 		    kIOMemoryHostPhysicallyContiguous | kIOMapWriteCombineCache);
@@ -201,7 +201,7 @@ int pxk_metal_publish(void)
 	if (!gPVRKM) return ENODEV;
 	PVRAccelerator *accelerator = new PVRAccelerator;
 	if (!accelerator || !accelerator->init()) { if (accelerator) accelerator->release(); return ENOMEM; }
-	accelerator->setProperty("MetalPluginName", "MapplePVRMetal");
+	accelerator->setProperty("MetalPluginName", "MiOSPVRMetal");
 	accelerator->setProperty("MetalPluginClassName", "MPVRDevice");
 	accelerator->setProperty("IOClass", "PVRAccelerator");
 	accelerator->setProperty("model", "PowerVR BXM-8-256");
@@ -209,7 +209,7 @@ int pxk_metal_publish(void)
 	if (!accelerator->start(gPVRKM)) { accelerator->detach(gPVRKM); accelerator->release(); return EIO; }
 	gMetalAccelerator = accelerator;
 	accelerator->registerService();
-	IOLog("PVRKM: IOAcceleratorES published (MapplePVRMetal)\n");
+	IOLog("PVRKM: IOAcceleratorES published (MiOSPVRMetal)\n");
 	return 0;
 }
 
@@ -391,7 +391,7 @@ pxk_pages_phys(void *cookie, size_t offset)
 void *
 pxk_surface_acquire(uint32_t id, uint64_t *size, void **kva, int *cached)
 {
-	MappleSurface *s = mapple_surface_copy(id);
+	MiOSSurface *s = mios_surface_copy(id);
 	if (!s) return NULL;
 	if (!s->memory || !s->allocSize || (s->allocSize & PAGE_MASK) ||
 	    s->memory->getLength() < s->allocSize || s->memory->prepare() != kIOReturnSuccess) {
@@ -483,15 +483,15 @@ void *pxk_surface_descriptor(void *cookie)
 void pxk_surface_before_read(void *cookie)
 {
 	PVRSharedSurface *m = (PVRSharedSurface *)cookie;
-    if (m->surface) mapple_surface_before_device_read(m->surface);
+    if (m->surface) mios_surface_before_device_read(m->surface);
     else pxk_dcache_clean((void *)m->address, m->size);
 }
 
 int pxk_surface_seed_bump(uint32_t id)
 {
-	MappleSurface *s = mapple_surface_copy(id);
+	MiOSSurface *s = mios_surface_copy(id);
 	if (!s) return ENOENT;
-	mapple_surface_seed_bump(s);
+	mios_surface_seed_bump(s);
 	s->release();
 	return 0;
 }
@@ -499,7 +499,7 @@ int pxk_surface_seed_bump(uint32_t id)
 void pxk_surface_wrote(void *cookie)
 {
 	PVRSharedSurface *m = (PVRSharedSurface *)cookie;
-    if (m->surface) mapple_surface_device_wrote(m->surface);
+    if (m->surface) mios_surface_device_wrote(m->surface);
     else if (!m->readOnly) pxk_dcache_flush((void *)m->address, m->size);
 }
 
@@ -511,13 +511,13 @@ enum pxk_zero_result pxk_surface_zero(void *cookie)
     PVRSharedSurface *m = (PVRSharedSurface *)cookie;
     if (m->readOnly) return PXK_ZERO_READ_ONLY;
     if (m->surface) {
-        IOReturn waited = mapple_gpu_surface_wait(m->surface, 5000);
+        IOReturn waited = mios_gpu_surface_wait(m->surface, 5000);
         if (waited != kIOReturnSuccess) return waited == kIOReturnTimeout ? PXK_ZERO_TIMEOUT : PXK_ZERO_FAILED;
-        mapple_surface_before_cpu_access(m->surface);
+        mios_surface_before_cpu_access(m->surface);
     }
     bzero((void *)m->address, m->size);
     pxk_dcache_clean((void *)m->address, m->size);
-    if (m->surface) mapple_surface_cpu_wrote(m->surface);
+    if (m->surface) mios_surface_cpu_wrote(m->surface);
     return PXK_ZERO_OK;
 }
 
@@ -530,7 +530,7 @@ int pxk_surface_set_fence(void *cookie, void *value,
 	if (!f || !f->init()) { if (f) f->release(); return ENOMEM; }
 	hold(value);
 	f->value = value; f->drop = drop; f->isIdle = idle; f->await = wait;
-	IOReturn result = mapple_surface_set_fence(((PVRSharedSurface *)cookie)->surface, f, 5000);
+	IOReturn result = mios_surface_set_fence(((PVRSharedSurface *)cookie)->surface, f, 5000);
 	f->release();
 	return result == kIOReturnSuccess ? 0 : (result == kIOReturnTimeout ? ETIMEDOUT : EIO);
 }

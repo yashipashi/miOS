@@ -158,25 +158,25 @@ mmioctl(dev_t dev, u_long cmd, __unused caddr_t data,
  * daemons started by launchd write stdout/stderr to /dev/null, and
  * pointing a launchd job at /dev/console stops it from launching at all
  * (backboardd, v8 image). Instead, what the processes named in boot-arg
- * mp_null_tee (comma separated, default "backboardd,SpringBoard,assetsd") write to
+ * mi_null_tee (comma separated, default "backboardd,SpringBoard,assetsd") write to
  * /dev/null goes to the console (and so to the persistent log) as
- * "|name| text". mp_null_tee=- turns it off.
+ * "|name| text". mi_null_tee=- turns it off.
  */
-static char mapple_null_names[128];
-static int mapple_null_parsed;
+static char mios_null_names[128];
+static int mios_null_parsed;
 
 static bool
-mapple_null_tee(char *name, size_t len)
+mios_null_tee(char *name, size_t len)
 {
-	if (!mapple_null_parsed) {
-		if (!PE_parse_boot_argn_alias("mp_null_tee", "sweetnull", mapple_null_names, sizeof(mapple_null_names))) {
-			strlcpy(mapple_null_names, "backboardd,SpringBoard,assetsd", sizeof(mapple_null_names));
+	if (!mios_null_parsed) {
+		if (!PE_parse_boot_argn_alias("mi_null_tee", "sweetnull", mios_null_names, sizeof(mios_null_names))) {
+			strlcpy(mios_null_names, "backboardd,SpringBoard,assetsd", sizeof(mios_null_names));
 		}
-		mapple_null_parsed = 1;
+		mios_null_parsed = 1;
 	}
 	proc_selfname(name, (int)len);
 	size_t n = strlen(name);
-	for (const char *t = mapple_null_names; *t;) {
+	for (const char *t = mios_null_names; *t;) {
 		const char *end = strchr(t, ',');
 		size_t tl = end ? (size_t)(end - t) : strlen(t);
 		if (tl == n && n > 0 && strncmp(t, name, n) == 0) {
@@ -257,7 +257,7 @@ mmrw(dev_t dev, struct uio *uio, enum uio_rw rw)
 #if defined(ARM64_BOARD_CONFIG_MT6781)
 			{
 				char name[32];
-				if (mapple_null_tee(name, sizeof(name))) {
+				if (mios_null_tee(name, sizeof(name))) {
 					char buf[256];
 					c = MIN(uio_curriovlen(uio), sizeof(buf));
 					error = uiomove(buf, (int)c, uio);

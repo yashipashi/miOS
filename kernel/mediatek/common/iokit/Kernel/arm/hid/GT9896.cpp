@@ -1,7 +1,7 @@
 /*
  * MT6781: Goodix GT9896 touch controller, the built-in touch screen.
  * Matches /arm-io/i2c0/touch ("goodix,gt9896"), a child of MTKI2C
- * (../MTKIO.cpp); it is a MappleHIDTouch, so contacts reach backboardd as
+ * (../MTKIO.cpp); it is a MiOSHIDTouch, so contacts reach backboardd as
  * the same digitizer collection events (fingers, edge tips) as on sweet.
  *
  * Protocol and power sequence from Xiaomi's driver for this phone
@@ -29,7 +29,7 @@
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/IOInterruptEventSource.h>
 
-#include "MappleHIDTouch.h"
+#include "MiOSHIDTouch.h"
 #include "../MTKIO.h"
 
 extern "C" void mt6781_cpufreq_ui_activity(void);        /* osfmk/arm64/mt6781_cpufreq.c: 0183 UI boost */
@@ -47,7 +47,7 @@ extern "C" void mt6781_cpufreq_ui_activity(void);        /* osfmk/arm64/mt6781_c
 #define PANEL_W                 1080
 #define PANEL_H                 2400
 
-class GT9896 : public MappleHIDTouch {
+class GT9896 : public MiOSHIDTouch {
 	OSDeclareDefaultStructors(GT9896);
 
 public:
@@ -80,7 +80,7 @@ private:
 	uint32_t                fEvents, fBadSums;
 };
 
-OSDefineMetaClassAndStructors(GT9896, MappleHIDTouch);
+OSDefineMetaClassAndStructors(GT9896, MiOSHIDTouch);
 
 static uint32_t
 dtU32(IOService *provider, const char *key, uint32_t dflt)
@@ -178,8 +178,8 @@ GT9896::start(IOService *provider)
 	uint8_t zero = 0;
 	writeReg(fRegCoor, &zero, 1);
 
-	/* HID service (MappleHIDTouch publishes the digitizer properties) */
-	if (!MappleHIDTouch::start(provider)) {
+	/* HID service (MiOSHIDTouch publishes the digitizer properties) */
+	if (!MiOSHIDTouch::start(provider)) {
 		return false;
 	}
 	fInterrupt = IOInterruptEventSource::interruptEventSource(this, &GT9896::interruptOccurred, provider, 0);
@@ -202,7 +202,7 @@ GT9896::free(void)
 		}
 	}
 	OSSafeReleaseNULL(fInterrupt);
-	MappleHIDTouch::free();
+	MiOSHIDTouch::free();
 	OSSafeReleaseNULL(fWorkLoop);
 }
 
@@ -307,14 +307,14 @@ GT9896::handleEvent(void)
 	const uint8_t *c = buf + GT_HEAD_LEN;
 	for (uint32_t i = 0; i < n; i++, c += GT_BYTES_PER_COORD) {
 		uint32_t id = (c[0] >> 4) & 0x0f;
-		if (id >= GT_MAX_TOUCH || id >= MAPPLE_TOUCH_FINGERS) {
+		if (id >= GT_MAX_TOUCH || id >= MIOS_TOUCH_FINGERS) {
 			break;
 		}
 		uint32_t x = be16(c + 2), y = be16(c + 4);
 		map |= 1u << id;
 		touch((int)id, true, (int)(x * PANEL_W / fMaxX), (int)(y * PANEL_H / fMaxY));
 	}
-	for (uint32_t id = 0; id < MAPPLE_TOUCH_FINGERS; id++) {
+	for (uint32_t id = 0; id < MIOS_TOUCH_FINGERS; id++) {
 		if ((fPrevMap & (1u << id)) && !(map & (1u << id))) {
 			touch((int)id, false, 0, 0);
 		}

@@ -1,21 +1,21 @@
 /*
- * The devonn (moto g power 5G 2023, MT6855) loudspeaker behind /dev/mapple-audio (bsd/dev/mapple_audio.c).
+ * The devonn (moto g power 5G 2023, MT6855) loudspeaker behind /dev/mios-audio (bsd/dev/mios_audio.c).
  *
- * iOS's "Speaker" (MappleAudio.driver, mapple/userland/audio) -> /dev/mapple-audio -> this file's sink ring -> the
+ * iOS's "Speaker" (MiOSAudio.driver, mios/userland/audio) -> /dev/mios-audio -> this file's sink ring -> the
  * speaker guard (bsd/dev/speaker_guard.c) -> memif DL1's ring in the audio SRAM -> O0/O1 -> I2S3 -> the AW88394 at
  * I2C9 0x34 (channel 1, the bottom speaker, right slot). The AFE and amplifier half is MTKReceiverAmp
  * (iokit/Kernel/arm/MTKDevonnReceiver.inc), which shares I2S3 with the earpiece and the modem's voice path; a call
  * always takes it back (mt6855_receiver_route closes playback first).
  *
- * DL1 opens with the first sound, the amplifier comes up in Motorola's DSP-bypass preset at mp_spk_below under it,
+ * DL1 opens with the first sound, the amplifier comes up in Motorola's DSP-bypass preset at mi_spk_below under it,
  * and both go down after 3 s of silence. The amplifier's DSP (Awinic's speaker protection) is not loaded, so the guard
  * holds the level as it does on the realme 8i. The amplifier takes the right slot only: both slots get the mono mix.
  *
  * Boot-args:
- *   mp_spk        0 off; 1 the test tone only; 2 (default) the tone if mp_spk_tone > 0, then iOS plays
- *   mp_spk_below  eighths of a dB under the factory preset's level (default 96 = 12 dB; at least 0, at most 60 dB)
- *   mp_spk_gain   the guard's gain, eighths of a dB (default 0, at most 12 dB)
- *   mp_spk_tone   seconds of a 1 kHz tone 6 dB under full scale, 20 s after the driver starts (default 0)
+ *   mi_spk        0 off; 1 the test tone only; 2 (default) the tone if mi_spk_tone > 0, then iOS plays
+ *   mi_spk_below  eighths of a dB under the factory preset's level (default 96 = 12 dB; at least 0, at most 60 dB)
+ *   mi_spk_gain   the guard's gain, eighths of a dB (default 0, at most 12 dB)
+ *   mi_spk_tone   seconds of a 1 kHz tone 6 dB under full scale, 20 s after the driver starts (default 0)
  */
 #if defined(ARM64_BOARD_CONFIG_MT6781)
 #include <stdbool.h>
@@ -27,7 +27,7 @@
 #include <pexpert/pexpert.h>
 #include <sys/errno.h>
 #include <sys/systm.h>
-#include <sys/mapple_audio.h>
+#include <sys/mios_audio.h>
 
 extern kern_return_t thread_terminate(thread_t thread);
 extern int mt6855_speaker_open(volatile uint32_t **ring, uint32_t *bytes);     /* MTKDevonnReceiver.inc */
@@ -37,7 +37,7 @@ extern void mt6855_speaker_close(void);
 extern void mt6855_speaker_status(char *out, size_t size);
 void mt6855_speaker_start(void);
 
-#define RING_FRAMES     8192            /* 170 ms between /dev/mapple-audio and DL1 */
+#define RING_FRAMES     8192            /* 170 ms between /dev/mios-audio and DL1 */
 #define AHEAD           8192            /* bytes kept queued in DL1's ring: 43 ms */
 #define CHUNK           512
 
@@ -55,7 +55,7 @@ ms(uint32_t n)
 	delay_for_interval(n, NSEC_PER_MSEC);
 }
 
-/* /dev/mapple-audio's sink (the writer's real-time thread, must not wait): into the ring, what fits. */
+/* /dev/mios-audio's sink (the writer's real-time thread, must not wait): into the ring, what fits. */
 static uint32_t
 sink(const int16_t *frames, uint32_t count)
 {
@@ -154,7 +154,7 @@ feed(bool tone)
 		dl_write = (pos + 1024) % dl_bytes;
 		queued = 1024;
 	}
-	(void)mapple_audio_volume(&darwin, &muted, &gen);
+	(void)mios_audio_volume(&darwin, &muted, &gen);
 	uint64_t factor = tone ? (uint64_t)1 << 30 : speaker_guard_amplitude(darwin);
 
 	for (uint32_t left = queued < AHEAD ? (AHEAD - queued) / 4 : 0; left > 0;) {
@@ -191,7 +191,7 @@ report(const char *when)
 
 /*
  * DL1 open (its ring silent) and an amplifier up behind it; the amplifier's start takes tens of ms. iOS's receiver
- * route (MAPPLE_AUDIO_SET_ROUTE from the plug-in) plays on the earpiece, everything else on the loudspeaker.
+ * route (MIOS_AUDIO_SET_ROUTE from the plug-in) plays on the earpiece, everything else on the loudspeaker.
  */
 static int
 up(bool on_earpiece)
@@ -260,10 +260,10 @@ speaker_thread(__unused void *arg, __unused wait_result_t w)
 		tone_test();
 	}
 	if (mode < 2) {
-		printf("speaker: mp_spk=%u: iOS does not play on the loudspeaker\n", mode);
+		printf("speaker: mi_spk=%u: iOS does not play on the loudspeaker\n", mode);
 		thread_terminate(current_thread());
 	}
-	mapple_audio_set_sink("the loudspeaker", sink);
+	mios_audio_set_sink("the loudspeaker", sink);
 	for (;; ms(5)) {
 		uint64_t now = mach_absolute_time();
 
@@ -276,7 +276,7 @@ speaker_thread(__unused void *arg, __unused wait_result_t w)
 				ring_discard();
 				continue;
 			}
-			int error = up(mapple_audio_route() == MAPPLE_AUDIO_ROUTE_RECEIVER);
+			int error = up(mios_audio_route() == MIOS_AUDIO_ROUTE_RECEIVER);
 			if (error == 0) {
 				open = true;
 				failures = 0;
@@ -311,7 +311,7 @@ speaker_thread(__unused void *arg, __unused wait_result_t w)
 			open = false;
 			continue;
 		}
-		bool want_earpiece = mapple_audio_route() == MAPPLE_AUDIO_ROUTE_RECEIVER;
+		bool want_earpiece = mios_audio_route() == MIOS_AUDIO_ROUTE_RECEIVER;
 		if (want_earpiece != earpiece) {
 			int error = mt6855_speaker_amp(true, below, want_earpiece);
 			earpiece = want_earpiece;
@@ -335,17 +335,17 @@ mt6855_speaker_start(void)
 		return;
 	}
 	started = true;
-	(void)PE_parse_boot_argn("mp_spk", &mode, sizeof(mode));
-	(void)PE_parse_boot_argn("mp_spk_below", &below, sizeof(below));
-	(void)PE_parse_boot_argn("mp_spk_gain", &gain, sizeof(gain));
-	(void)PE_parse_boot_argn("mp_spk_tone", &tone_secs, sizeof(tone_secs));
+	(void)PE_parse_boot_argn("mi_spk", &mode, sizeof(mode));
+	(void)PE_parse_boot_argn("mi_spk_below", &below, sizeof(below));
+	(void)PE_parse_boot_argn("mi_spk_gain", &gain, sizeof(gain));
+	(void)PE_parse_boot_argn("mi_spk_tone", &tone_secs, sizeof(tone_secs));
 	below = below > 60 * 8 ? 60 * 8 : below;
 	gain = gain > SPEAKER_GUARD_MAX_GAIN ? SPEAKER_GUARD_MAX_GAIN : gain;
 	tone_secs = tone_secs > 30 ? 30 : tone_secs;
 	if (mode == 1 && tone_secs == 0) {
 		tone_secs = 3;
 	}
-	printf("speaker: mp_spk=%u (%u.%u dB under the factory preset, guard gain %u.%u dB, tone %u s)\n", mode, below / 8,
+	printf("speaker: mi_spk=%u (%u.%u dB under the factory preset, guard gain %u.%u dB, tone %u s)\n", mode, below / 8,
 	    below % 8 * 10 / 8, gain / 8, gain % 8 * 10 / 8, tone_secs);
 	if (mode == 0) {
 		return;

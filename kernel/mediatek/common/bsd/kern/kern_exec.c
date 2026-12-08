@@ -3070,27 +3070,27 @@ spawn_coalitions_release_all(coalition_t coal[COALITION_NUM_TYPES])
 #endif
 
 #if defined(ARM64_BOARD_CONFIG_MT6781)
-extern uint32_t mapple_inject;                  /* bsd/kern/amfi_stub.c */
-extern uint32_t mapple_fpd;                     /* bsd/kern/amfi_stub.c */
-extern const char mapple_fpd_path[];
+extern uint32_t mios_inject;                  /* bsd/kern/amfi_stub.c */
+extern uint32_t mios_fpd;                     /* bsd/kern/amfi_stub.c */
+extern const char mios_fpd_path[];
 #endif
 
 #if CONFIG_PERSONAS
 #if defined(ARM64_BOARD_CONFIG_MT6781)
 /*
  * Nothing creates personas here. Sileo becomes root by spawning apt, mv and the rest into persona 99 with OVERRIDE
- * and uid 0 (RootWrapper.swift, APTWrapper.swift). With the jailbreak on (mp_inject=1), such a spawn from a caller
+ * and uid 0 (RootWrapper.swift, APTWrapper.swift). With the jailbreak on (mi_inject=1), such a spawn from a caller
  * holding the persona entitlement gets the credential it asks for, without the persona.
  */
 static bool
-mapple_persona_missing_ok(const struct _posix_spawn_persona_info *px_persona)
+mios_persona_missing_ok(const struct _posix_spawn_persona_info *px_persona)
 {
-	return mapple_inject && (px_persona->pspi_flags & POSIX_SPAWN_PERSONA_FLAGS_OVERRIDE) &&
+	return mios_inject && (px_persona->pspi_flags & POSIX_SPAWN_PERSONA_FLAGS_OVERRIDE) &&
 	       (px_persona->pspi_flags & POSIX_SPAWN_PERSONA_UID);
 }
 
 static void
-mapple_persona_cred_adopt(proc_t p, kauth_cred_t cred)
+mios_persona_cred_adopt(proc_t p, kauth_cred_t cred)
 {
 	__block uid_t old_ruid;
 	uid_t new_ruid = kauth_cred_getruid(cred);
@@ -3129,7 +3129,7 @@ spawn_validate_persona(struct _posix_spawn_persona_info *px_persona)
 	persona = persona_lookup(px_persona->pspi_id);
 	if (!persona) {
 #if defined(ARM64_BOARD_CONFIG_MT6781)
-		if (mapple_persona_missing_ok(px_persona)) {
+		if (mios_persona_missing_ok(px_persona)) {
 			goto out;
 		}
 #endif
@@ -3158,7 +3158,7 @@ spawn_persona_adopt(proc_t p, struct _posix_spawn_persona_info *px_persona)
 	 */
 	persona = persona_lookup(px_persona->pspi_id);
 #if defined(ARM64_BOARD_CONFIG_MT6781)
-	if (!persona && !mapple_persona_missing_ok(px_persona)) {
+	if (!persona && !mios_persona_missing_ok(px_persona)) {
 #else
 	if (!persona) {
 #endif
@@ -3191,7 +3191,7 @@ spawn_persona_adopt(proc_t p, struct _posix_spawn_persona_info *px_persona)
 
 #if defined(ARM64_BOARD_CONFIG_MT6781)
 	if (!persona) {
-		mapple_persona_cred_adopt(p, cred);
+		mios_persona_cred_adopt(p, cred);
 		kauth_cred_unref(&cred);
 		return 0;
 	}
@@ -5625,8 +5625,8 @@ bad:
  *		to arrays of user space pointers.
  */
 #if defined(ARM64_BOARD_CONFIG_MT6781)
-#define MAPPLE_INJECT_ENV       "DYLD_INSERT_LIBRARIES=/usr/lib/mapple/tweakloader.dylib"
-#define MAPPLE_FPD_ENV          "DYLD_INSERT_LIBRARIES=/usr/lib/mapple/fpdvolume.dylib"
+#define MIOS_INJECT_ENV       "DYLD_INSERT_LIBRARIES=/usr/lib/mios/tweakloader.dylib"
+#define MIOS_FPD_ENV          "DYLD_INSERT_LIBRARIES=/usr/lib/mios/fpdvolume.dylib"
 #endif
 
 __attribute__((noinline))
@@ -5639,8 +5639,8 @@ exec_extract_strings(struct image_params *imgp)
 	user_addr_t     argv = imgp->ip_user_argv;
 	user_addr_t     envv = imgp->ip_user_envv;
 #if defined(ARM64_BOARD_CONFIG_MT6781)
-	const char *mapple_exec = imgp->ip_strings + strlen(EXECUTABLE_KEY);
-	const char *mapple_env = NULL;
+	const char *mios_exec = imgp->ip_strings + strlen(EXECUTABLE_KEY);
+	const char *mios_env = NULL;
 #endif
 
 	/*
@@ -5807,17 +5807,17 @@ exec_extract_strings(struct image_params *imgp)
 	}
 
 #if defined(ARM64_BOARD_CONFIG_MT6781)
-	/* mp_inject=1, the Mapple app's jailbreak switch: the tweak loader for programs inside an .app (SpringBoard, the
+	/* mi_inject=1, the MiOS app's jailbreak switch: the tweak loader for programs inside an .app (SpringBoard, the
 	 * apps), never daemons, after the caller's own variables; dyld takes it only where amfi_stub.c's policy allows.
-	 * The Files volume library, on unless mp_fpd=0: into fileproviderd alone, the one library the release puts into a
+	 * The Files volume library, on unless mi_fpd=0: into fileproviderd alone, the one library the release puts into a
 	 * process. */
-	if (mapple_inject && strnstr(mapple_exec, ".app/", MAXPATHLEN)) {
-		mapple_env = MAPPLE_INJECT_ENV;
-	} else if (mapple_fpd && strncmp(mapple_exec, mapple_fpd_path, MAXPATHLEN) == 0) {
-		mapple_env = MAPPLE_FPD_ENV;
+	if (mios_inject && strnstr(mios_exec, ".app/", MAXPATHLEN)) {
+		mios_env = MIOS_INJECT_ENV;
+	} else if (mios_fpd && strncmp(mios_exec, mios_fpd_path, MAXPATHLEN) == 0) {
+		mios_env = MIOS_FPD_ENV;
 	}
-	if (mapple_env != NULL) {
-		error = exec_add_user_string(imgp, CAST_USER_ADDR_T(mapple_env), UIO_SYSSPACE, TRUE);
+	if (mios_env != NULL) {
+		error = exec_add_user_string(imgp, CAST_USER_ADDR_T(mios_env), UIO_SYSSPACE, TRUE);
 		if (error) {
 			goto bad;
 		}

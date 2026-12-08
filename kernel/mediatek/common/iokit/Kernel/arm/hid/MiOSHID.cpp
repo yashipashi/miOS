@@ -1,0 +1,656 @@
+/*
+ * HID event services for the iOS userland (backboardd's HID event
+ * system).
+ *
+ * backboardd watches for IOService objects with HIDServiceSupport = true,
+ * opens them with IOServiceOpen type 'esuc' (IOHIDEventServiceUserClient,
+ * compiled here from IOHIDFamily-1915.140.3, the version the iOS 16.7
+ * userland ships) and reads serialized IOHIDEvents from the user client's
+ * shared queue. This file has the minimal IOHIDEventService base class and
+ * two services:
+ *
+ *   MiOSHIDButtons  consumer-control keys (power, volume, home)
+ *   MiOSHIDTouch    the built-in touch screen (digitizer collections)
+ *
+ * Hardware drivers feed them through the C entry points mios_hid_key()
+ * and mios_hid_touch(). Boot-arg mi_hid_test=N (seconds) presses Home
+ * every N seconds, to test the event path without input hardware.
+ */
+#include <IOKit/IOLib.h>
+#include <IOKit/IOService.h>
+#include <IOKit/IOTimerEventSource.h>
+#include <libkern/c++/OSArray.h>
+#include <pexpert/pexpert.h>
+
+#include "IOHIDEventService.h"
+#include "IOHIDEventServiceUserClient.h"
+#include "IOHIDEvent.h"
+#include "IOHIDKeys.h"
+#include "IOHIDPrivateKeys.h"
+#include "IOHIDUsageTables.h"
+#include "MiOSHIDTouch.h"
+
+extern "C" uint64_t mach_absolute_time(void);
+extern "C" bool mios_fb_display_on(void);
+extern "C" void mt6781_cpufreq_ui_activity(void);   /* osfmk/arm64: UI boost (MT6855: mt6855_cpufreq.c) */
+
+/* One open client: the user client and its event callback. */
+class IOHIDEventServiceClient : public OSObject {
+	OSDeclareDefaultStructors(IOHIDEventServiceClient);
+public:
+	bool                       initClient() { return OSObject::init(); }
+	IOService                 *client;
+	void                      *context;
+	IOHIDEventService::Action  action;
+};
+OSDefineMetaClassAndStructors(IOHIDEventServiceClient, OSObject);
+
+#define super IOService
+OSDefineMetaClassAndStructors(IOHIDEventService, IOService);
+
+bool
+IOHIDEventService::start(IOService *provider)
+{
+	if (!super::start(provider)) {
+		return false;
+	}
+	_clientLock = IOLockAlloc();
+	_clients = OSArray::withCapacity(2);
+	_hidWorkLoop = getWorkLoop();
+	if (!_clientLock || !_clients || !_hidWorkLoop) {
+		return false;
+	}
+	_hidWorkLoop->retain();
+	_hidGate = IOCommandGate::commandGate(this);
+	if (!_hidGate || _hidWorkLoop->addEventSource(_hidGate) != kIOReturnSuccess) {
+		return false;
+	}
+
+	OSString *transport = getTransport();
+	OSString *product = getProduct();
+	setProperty(kIOHIDTransportKey, transport);
+	setProperty(kIOHIDProductKey, product);
+	setProperty(kIOHIDManufacturerKey, "miOS");
+	setProperty(kIOHIDVendorIDKey, getVendorID(), 32);
+	setProperty(kIOHIDProductIDKey, getProductID(), 32);
+	setProperty(kIOHIDLocationIDKey, (unsigned long long)getProductID(), 32);
+	setProperty(kIOHIDReportIntervalKey, getReportInterval(), 32);
+	setProperty(kIOHIDPrimaryUsagePageKey, getPrimaryUsagePage(), 32);
+	setProperty(kIOHIDPrimaryUsageKey, getPrimaryUsage(), 32);
+	setProperty(kIOHIDBuiltInKey, kOSBooleanTrue);
+	OSSafeReleaseNULL(transport);
+	OSSafeReleaseNULL(product);
+
+	OSDictionary *pair = OSDictionary::withCapacity(2);
+	OSArray *pairs = OSArray::withCapacity(1);
+	OSNumber *page = OSNumber::withNumber(getPrimaryUsagePage(), 32);
+	OSNumber *usage = OSNumber::withNumber(getPrimaryUsage(), 32);
+	if (pair && pairs && page && usage) {
+		pair->setObject(kIOHIDDeviceUsagePageKey, page);
+		pair->setObject(kIOHIDDeviceUsageKey, usage);
+		pairs->setObject(pair);
+		setProperty(kIOHIDDeviceUsagePairsKey, pairs);
+	}
+	OSSafeReleaseNULL(pair);
+	OSSafeReleaseNULL(pairs);
+	OSSafeReleaseNULL(page);
+	OSSafeReleaseNULL(usage);
+
+	/* What IOHIDFamily's "IOHIDEventServiceUserClient" personality merges in. */
+	setProperty("HIDServiceSupport", kOSBooleanTrue);
+	setProperty("IOUserClientClass", "IOHIDEventServiceUserClient");
+	return true;
+}
+
+void
+IOHIDEventService::free(void)
+{
+	if (_hidGate && _hidWorkLoop) {
+		_hidWorkLoop->removeEventSource(_hidGate);
+	}
+	OSSafeReleaseNULL(_hidGate);
+	OSSafeReleaseNULL(_hidWorkLoop);
+	OSSafeReleaseNULL(_clients);
+	if (_clientLock) {
+		IOLockFree(_clientLock);
+		_clientLock = NULL;
+	}
+	super::free();
+}
+
+bool
+IOHIDEventService::open(IOService *client, IOOptionBits options, void *context, Action action)
+{
+	IOHIDEventServiceClient *data = OSTypeAlloc(IOHIDEventServiceClient);
+	bool ok = false;
+
+	if (data && data->initClient()) {
+		data->client = client;
+		data->context = context;
+		data->action = action;
+		ok = super::open(client, options, data);
+	}
+	OSSafeReleaseNULL(data);
+	IOLog("HID: %s open by %s -> %d\n", getName(), client ? client->getName() : "?", ok);
+	return ok;
+}
+
+void
+IOHIDEventService::close(IOService *forClient, IOOptionBits options)
+{
+	super::close(forClient, options);
+}
+
+bool
+IOHIDEventService::handleOpen(IOService *client, IOOptionBits options __unused, void *argument)
+{
+	IOHIDEventServiceClient *data = OSDynamicCast(IOHIDEventServiceClient, (OSObject *)argument);
+	bool ok = false;
+
+	if (!data) {
+		return false;
+	}
+	IOLockLock(_clientLock);
+	if (!handleIsOpenLocked(client)) {
+		/* Copy on write: dispatchEvent iterates a snapshot without the lock. */
+		OSArray *next = OSArray::withArray(_clients, _clients->getCount() + 1);
+		if (next && next->setObject(data)) {
+			_clients->release();
+			_clients = next;
+			ok = true;
+		} else {
+			OSSafeReleaseNULL(next);
+		}
+	}
+	IOLockUnlock(_clientLock);
+	return ok;
+}
+
+void
+IOHIDEventService::handleClose(IOService *client, IOOptionBits options __unused)
+{
+	IOLockLock(_clientLock);
+	OSArray *next = OSArray::withCapacity(_clients->getCount());
+	if (next) {
+		for (unsigned int i = 0; i < _clients->getCount(); i++) {
+			IOHIDEventServiceClient *data = (IOHIDEventServiceClient *)_clients->getObject(i);
+			if (data->client != client) {
+				next->setObject(data);
+			}
+		}
+		_clients->release();
+		_clients = next;
+	}
+	IOLockUnlock(_clientLock);
+}
+
+bool
+IOHIDEventService::handleIsOpenLocked(const IOService *client) const
+{
+	for (unsigned int i = 0; i < _clients->getCount(); i++) {
+		IOHIDEventServiceClient *data = (IOHIDEventServiceClient *)_clients->getObject(i);
+		if (client == NULL || data->client == client) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool
+IOHIDEventService::handleIsOpen(const IOService *client) const
+{
+	IOLockLock(_clientLock);
+	bool open = handleIsOpenLocked(client);
+	IOLockUnlock(_clientLock);
+	return open;
+}
+
+void
+IOHIDEventService::dispatchEvent(IOHIDEvent *event, IOOptionBits options)
+{
+	OSArray *clients;
+
+	event->setSenderID(getRegistryEntryID());
+	IOLockLock(_clientLock);
+	clients = _clients;
+	clients->retain();
+	IOLockUnlock(_clientLock);
+
+	for (unsigned int i = 0; i < clients->getCount(); i++) {
+		IOHIDEventServiceClient *data = (IOHIDEventServiceClient *)clients->getObject(i);
+		if (data->action) {
+			(*data->action)(data->client, this, data->context, event, options);
+		}
+	}
+	clients->release();
+}
+
+IOHIDEvent *
+IOHIDEventService::copyEvent(IOHIDEventType type __unused, IOHIDEvent *matching __unused, IOOptionBits options __unused)
+{
+	return NULL;
+}
+
+IOHIDEvent *
+IOHIDEventService::copyMatchingEvent(OSDictionary *matching __unused)
+{
+	return NULL;
+}
+
+IOReturn
+IOHIDEventService::setElementValue(UInt32 usagePage __unused, UInt32 usage __unused, UInt32 value __unused)
+{
+	return kIOReturnUnsupported;
+}
+
+IOReturn
+IOHIDEventService::setProperties(OSObject *properties)
+{
+	/* The event system pushes its settings here; nothing to configure. */
+	return OSDynamicCast(OSDictionary, properties) ? kIOReturnSuccess : kIOReturnBadArgument;
+}
+
+UInt32
+IOHIDEventService::getPrimaryUsagePage()
+{
+	return 0;
+}
+
+UInt32
+IOHIDEventService::getPrimaryUsage()
+{
+	return 0;
+}
+
+OSString *
+IOHIDEventService::getTransport()
+{
+	return OSString::withCString("SPU");
+}
+
+OSString *
+IOHIDEventService::getProduct()
+{
+	return OSString::withCString(getName());
+}
+
+UInt32
+IOHIDEventService::getVendorID()
+{
+	return 0x05ac;
+}
+
+UInt32
+IOHIDEventService::getProductID()
+{
+	return 0;
+}
+
+UInt32
+IOHIDEventService::getReportInterval()
+{
+	return 10000;	/* us */
+}
+
+IOReturn
+IOHIDEventService::newUserClient(task_t owningTask, void *securityID, UInt32 type,
+    OSDictionary *properties, IOUserClient **handler)
+{
+	IOUserClient *client;
+
+	if (type != kIOHIDEventServiceUserClientType) {
+		IOLog("HID: %s user client type 0x%x unsupported\n", getName(), (unsigned)type);
+		return super::newUserClient(owningTask, securityID, type, properties, handler);
+	}
+	client = OSTypeAlloc(IOHIDEventServiceUserClient);
+	if (!client) {
+		return kIOReturnNoMemory;
+	}
+	if (!client->initWithTask(owningTask, securityID, type)) {
+		client->release();
+		IOLog("HID: %s user client init refused\n", getName());
+		return kIOReturnBadArgument;
+	}
+	if (!client->attach(this)) {
+		client->release();
+		return kIOReturnUnsupported;
+	}
+	if (!client->start(this)) {
+		client->detach(this);
+		client->release();
+		return kIOReturnUnsupported;
+	}
+	*handler = client;
+	return kIOReturnSuccess;
+}
+
+/*
+ * Buttons. iOS takes the side/volume/home buttons as consumer-control
+ * keyboard events (AppleM68Buttons publishes the same usage pair).
+ */
+class MiOSHIDButtons : public IOHIDEventService {
+	OSDeclareDefaultStructors(MiOSHIDButtons);
+public:
+	virtual bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
+	void key(UInt32 usage, bool down);
+protected:
+	virtual UInt32 getPrimaryUsagePage() APPLE_KEXT_OVERRIDE { return kHIDPage_Consumer; }
+	virtual UInt32 getPrimaryUsage() APPLE_KEXT_OVERRIDE { return kHIDUsage_Csmr_ConsumerControl; }
+	virtual UInt32 getProductID() APPLE_KEXT_OVERRIDE { return 1; }
+private:
+	static void testFired(OSObject *owner, IOTimerEventSource *sender);
+	IOTimerEventSource *fTest;
+	UInt32 fTestSecs;
+	UInt32 fTestCount;
+};
+OSDefineMetaClassAndStructors(MiOSHIDButtons, IOHIDEventService);
+
+OSDefineMetaClassAndStructors(MiOSHIDTouch, IOHIDEventService);
+
+static MiOSHIDButtons *gMiOSButtons;
+static MiOSHIDTouch *gMiOSTouch;
+
+bool
+MiOSHIDButtons::start(IOService *provider)
+{
+	if (!IOHIDEventService::start(provider)) {
+		return false;
+	}
+	if (PE_parse_boot_argn_alias("mi_hid_test", "sweethidtest", &fTestSecs, sizeof(fTestSecs)) && fTestSecs) {
+		fTest = IOTimerEventSource::timerEventSource(this, &MiOSHIDButtons::testFired);
+		if (fTest && _hidWorkLoop->addEventSource(fTest) == kIOReturnSuccess) {
+			fTest->setTimeoutMS(fTestSecs * 1000);
+		}
+	}
+	gMiOSButtons = this;
+	registerService();
+	IOLog("HID: buttons registered (test every %u s)\n", fTestSecs);
+	return true;
+}
+
+void
+MiOSHIDButtons::key(UInt32 usage, bool down)
+{
+	IOHIDEvent *event = IOHIDEvent::keyboardEvent(mach_absolute_time(), kHIDPage_Consumer, usage, down);
+
+	if (event) {
+		IOLog("HID: key 0x%x %s (%u clients)\n", (unsigned)usage, down ? "down" : "up",
+		    _clients ? _clients->getCount() : 0);
+		dispatchEvent(event);
+		event->release();
+	}
+}
+
+void
+MiOSHIDButtons::testFired(OSObject *owner, IOTimerEventSource *sender)
+{
+	MiOSHIDButtons *self = (MiOSHIDButtons *)owner;
+
+	/*
+	 * Home (Menu) press, then the release 100 ms later; Setup's "Hello"
+	 * screen waits for it. Even counts press, odd counts release.
+	 */
+	bool press = (self->fTestCount & 1) == 0;
+	self->key(kHIDUsage_Csmr_Menu, press);
+	if (++self->fTestCount < 60) {
+		sender->setTimeoutMS(press ? 100 : self->fTestSecs * 1000);
+	}
+}
+
+bool
+MiOSHIDTouch::start(IOService *provider)
+{
+	/* The IOResources instance stands in for a touch backend; mi_touch=0 means there is none. */
+	uint32_t backend = 1;
+	PE_parse_boot_argn_alias("mi_touch", "sweettouch", &backend, sizeof(backend));
+	if (getMetaClass() == MiOSHIDTouch::metaClass && backend == 0) {
+		return false;
+	}
+	fDetectionMode = -1;
+	fLock = IOLockAlloc();
+	if (!fLock || !IOHIDEventService::start(provider)) {
+		return false;
+	}
+	int native = 0;
+	PE_parse_boot_argn_alias("mi_fb_native", "sweetfb_native", &native, sizeof(native));
+	fLogicalW = native ? 1080 : 1125;
+	fLogicalH = native ? 2400 : 2436;
+	fOffX = (fLogicalW - 1080) / 2;
+	fOffY = (fLogicalH - 2400) / 2;
+	uint32_t lb = 0, rsz = mios_rsz_mode();
+	PE_parse_boot_argn("mi_fb_letterbox", &lb, sizeof(lb));
+	if (lb == 0 && rsz >= 2) {
+		lb = 1;                 /* the resizer shows the letterbox's picture */
+	}
+	if (!native && lb != 0) {
+		PE_Video video;
+		PE_current_console(&video);
+		fLb = mios_lb_rect((int32_t)video.v_width, (int32_t)video.v_height, fLogicalW, fLogicalH, lb);
+	}
+	/* The digitizer covers the main display (backboardd maps it 1:1). */
+	setProperty("DisplayIntegrated", kOSBooleanTrue);
+	setProperty("SurfaceWidth", (unsigned long long)(68 << 16), 32);	/* mm, 16.16 */
+	setProperty("SurfaceHeight", (unsigned long long)(151 << 16), 32);
+	gMiOSTouch = this;
+	registerService();
+	IOLog("HID: touch registered\n");
+	return true;
+}
+
+IOReturn
+MiOSHIDTouch::setProperties(OSObject *properties)
+{
+	OSDictionary *settings = OSDynamicCast(OSDictionary, properties);
+	if (settings && supportsWakeTap()) {
+		OSNumber *mode = OSDynamicCast(OSNumber, settings->getObject("TouchDetectionMode"));
+		if (mode) {
+			__atomic_store_n(&fDetectionMode, (SInt32)mode->unsigned32BitValue(), __ATOMIC_RELEASE);
+			setProperty("TouchDetectionMode", mode);
+		}
+	}
+	return IOHIDEventService::setProperties(properties);
+}
+
+void
+MiOSHIDTouch::touch(int finger, bool down, int x, int y)
+{
+	uint64_t now = mach_absolute_time();
+	IOHIDEvent *collection;
+	bool any = false;
+
+	if (finger < 0 || finger >= MIOS_TOUCH_FINGERS) {
+		return;
+	}
+	if (down) {
+		mt6781_cpufreq_ui_activity();   /* the clusters ramp while a finger is down */
+	}
+	int maxX = 1079, maxY = 2399;
+	if (fLb.w != 0) {
+		x = mios_lb_clamp(x, fLb.x, fLb.w);
+		y = mios_lb_clamp(y, fLb.y, fLb.h);
+		maxX = fLb.w - 1;
+		maxY = fLb.h - 1;
+	}
+	x = x < 0 ? 0 : (x > maxX ? maxX : x);
+	y = y < 0 ? 0 : (y > maxY ? maxY : y);
+
+	IOLockLock(fLock);
+	bool was = fDown[finger];
+	/* Panel (or letterbox picture) pixels -> the presented 1125x2436 display (MiOSFramebuffer.cpp). */
+	IOFixed nx = (IOFixed)(((int64_t)(x + fOffX) << 16) / fLogicalW);
+	IOFixed ny = (IOFixed)(((int64_t)(y + fOffY) << 16) / fLogicalH);
+	if (fLb.w != 0) {
+		nx = mios_lb_norm(x, fLb.w);
+		ny = mios_lb_norm(y, fLb.h);
+	}
+	bool moved = down && (nx != fX[finger] || ny != fY[finger]);
+	if (was == down && !moved) {
+		IOLockUnlock(fLock);
+		return;
+	}
+	if (!was && down) {
+		fEdge[finger] = x < MIOS_TOUCH_EDGE_PX || x > maxX - MIOS_TOUCH_EDGE_PX ||
+		    y < MIOS_TOUCH_EDGE_PX || y > maxY - MIOS_TOUCH_EDGE_PX;
+	}
+
+	collection = IOHIDEvent::digitizerEvent(now, 0, kIOHIDDigitizerTransducerTypeHand, false, 0, 0, 0);
+	if (!collection) {
+		IOLockUnlock(fLock);
+		return;
+	}
+	collection->setIntegerValue(kIOHIDEventFieldDigitizerCollection, TRUE);
+	collection->setIntegerValue(kIOHIDEventFieldDigitizerIsDisplayIntegrated, TRUE);
+
+	UInt32 cmask = 0;
+	for (int i = 0; i < MIOS_TOUCH_FINGERS; i++) {
+		bool d = (i == finger) ? down : fDown[i];
+		if (i != finger && !d) {
+			continue;
+		}
+		IOFixed fx = (i == finger && down) ? nx : fX[i];
+		IOFixed fy = (i == finger && down) ? ny : fY[i];
+		IOHIDEvent *child = IOHIDEvent::digitizerEvent(now, (UInt32)i + 2, kIOHIDDigitizerTransducerTypeFinger,
+		    d, d ? 1 : 0, fx, fy);
+		if (!child) {
+			continue;
+		}
+		UInt32 mask = fEdge[i] ? kIOHIDDigitizerEventFromEdgeTip : 0;
+		if (i == finger) {
+			if (was != down) {
+				mask |= kIOHIDDigitizerEventTouch | kIOHIDDigitizerEventRange;
+			}
+			if (moved) {
+				mask |= kIOHIDDigitizerEventPosition;
+			}
+			if (!was && down) {
+				mask |= kIOHIDDigitizerEventIdentity;
+				if (supportsWakeTap() && !mios_fb_display_on()) {
+					SInt32 mode = __atomic_load_n(&fDetectionMode, __ATOMIC_ACQUIRE);
+					/* backboardd handles the Tap bit on the new contact.
+					 * 0xff explicitly suppresses touch detection. */
+					fWakeContact[i] = mode == -1 || (mode & 0xff) == 0xfe;
+					fWakeX[i] = x;
+					fWakeY[i] = y;
+					clock_interval_to_deadline(500, kMillisecondScale, &fWakeUntil[i]);
+				}
+			}
+		}
+		if (i == finger && fWakeContact[i]) {
+			int dx = x - fWakeX[i], dy = y - fWakeY[i];
+			if (now > fWakeUntil[i] || (down && (dx < -48 || dx > 48 || dy < -48 || dy > 48)))
+				fWakeContact[i] = false;
+			if (fWakeContact[i]) mask |= kIOHIDDigitizerEventTap;
+			if (!down) fWakeContact[i] = false;
+		}
+		child->setIntegerValue(kIOHIDEventFieldDigitizerIsDisplayIntegrated, TRUE);
+		child->setIntegerValue(kIOHIDEventFieldDigitizerIndex, i);
+		child->setIntegerValue(kIOHIDEventFieldDigitizerIdentity, i + 2);
+		child->setIntegerValue(kIOHIDEventFieldDigitizerTouch, d);
+		child->setIntegerValue(kIOHIDEventFieldDigitizerEventMask, mask);
+		collection->appendChild(child);
+		child->release();
+		cmask |= mask;
+		any |= d;
+	}
+	fDown[finger] = down;
+	if (down) {
+		fX[finger] = nx;
+		fY[finger] = ny;
+	}
+	collection->setFixedValue(kIOHIDEventFieldDigitizerX, nx);
+	collection->setFixedValue(kIOHIDEventFieldDigitizerY, ny);
+	collection->setIntegerValue(kIOHIDEventFieldDigitizerRange, any);
+	collection->setIntegerValue(kIOHIDEventFieldDigitizerTouch, any);
+	collection->setIntegerValue(kIOHIDEventFieldDigitizerEventMask, cmask);
+	collection->setIntegerValue(kIOHIDEventFieldDigitizerButtonMask, any ? 1 : 0);
+	IOLockUnlock(fLock);
+
+	if (was != down) {
+		IOLog("HID: touch %d %s at %d,%d%s\n", finger, down ? "down" : "up", x, y,
+		    fEdge[finger] ? " edge" : "");
+	}
+	dispatchEvent(collection);
+	collection->release();
+}
+
+/* key: 0 power (side button), 1 volume up, 2 volume down, 3 home */
+extern "C" void
+mios_hid_key(int key, int down)
+{
+	static const UInt32 usages[] = {
+		kHIDUsage_Csmr_Power, kHIDUsage_Csmr_VolumeIncrement,
+		kHIDUsage_Csmr_VolumeDecrement, kHIDUsage_Csmr_Menu,
+	};
+
+	if (gMiOSButtons && key >= 0 && key < (int)(sizeof(usages) / sizeof(usages[0]))) {
+		gMiOSButtons->key(usages[key], down != 0);
+	}
+}
+
+extern "C" void
+mios_hid_touch(int finger, int down, int x, int y)
+{
+	if (gMiOSTouch) {
+		gMiOSTouch->touch(finger, down != 0, x, y);
+	}
+}
+
+/* A single wake-only regression gesture on the same path as ICNL9922.
+ * The USB console already controls the handset. Avoid producing a tap
+ * on an awake lock screen or replacing a physical contact. */
+bool
+MiOSHIDTouch::testWakeTap(void)
+{
+	if (!supportsWakeTap() || mios_fb_display_on()) return false;
+	IOLockLock(fLock);
+	bool busy = false;
+	for (unsigned i = 0; i < MIOS_TOUCH_FINGERS; ++i) busy |= fDown[i];
+	IOLockUnlock(fLock);
+	if (busy) return false;
+	touch(0, true, 540, 1200);
+	IOSleep(60);
+	touch(0, false, 540, 1200);
+	return true;
+}
+
+extern "C" bool mios_hid_test_wake_tap(void);
+extern "C" bool mios_hid_test_wake_tap(void)
+{
+	return gMiOSTouch && gMiOSTouch->testWakeTap();
+}
+
+/* Bounded console gesture for repeatable display/GPU measurements. Use the
+ * actual digitizer event path, only while awake and without a physical contact. */
+bool MiOSHIDTouch::testSwipe(int x0, int y0, int x1, int y1, unsigned milliseconds)
+{
+	if (!mios_fb_display_on() || x0 < 0 || x0 > 1079 || x1 < 0 || x1 > 1079 ||
+	    y0 < 0 || y0 > 2399 || y1 < 0 || y1 > 2399 || milliseconds < 40 || milliseconds > 1000) return false;
+	IOLockLock(fLock);
+	bool busy = false;
+	for (unsigned i = 0; i < MIOS_TOUCH_FINGERS; ++i) busy |= fDown[i];
+	IOLockUnlock(fLock);
+	if (busy) return false;
+	const unsigned steps = milliseconds / 16;
+	const unsigned contact = MIOS_TOUCH_FINGERS - 1;
+	int x = x0, y = y0;
+	touch(contact, true, x, y);
+	for (unsigned i = 1; i <= steps; ++i) {
+		IOSleep(milliseconds / steps);
+		IOLockLock(fLock);
+		for (unsigned finger = 0; finger < MIOS_TOUCH_FINGERS; ++finger)
+			if (finger != contact) busy |= fDown[finger];
+		IOLockUnlock(fLock);
+		if (busy) break;
+		x = x0 + (x1 - x0) * (int)i / (int)steps;
+		y = y0 + (y1 - y0) * (int)i / (int)steps;
+		touch(contact, true, x, y);
+	}
+	touch(contact, false, x, y);
+	return !busy;
+}
+
+extern "C" bool mios_hid_test_swipe(int x0, int y0, int x1, int y1, unsigned milliseconds);
+extern "C" bool mios_hid_test_swipe(int x0, int y0, int x1, int y1, unsigned milliseconds)
+{
+	return gMiOSTouch && gMiOSTouch->testSwipe(x0, y0, x1, y1, milliseconds);
+}

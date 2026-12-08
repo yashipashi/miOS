@@ -239,39 +239,39 @@ PE_parse_boot_arg_str_alias(
 }
 
 /*
- * Open Mapple: the device's default boot-args, from the ADT's /chosen "mapple-boot-args" (device.conf's
- * adt_bootargs, build/mapple/tools/mkadt.py). The command line (boot_args.CommandLine, 607 characters) is read
+ * miOS: the device's default boot-args, from the ADT's /chosen "mios-boot-args" (device.conf's
+ * adt_bootargs, build/mios/tools/mkadt.py). The command line (boot_args.CommandLine, 607 characters) is read
  * first; a name not on it is looked up here. Copied once the device tree is up (PE_init_platform, before
  * arm_vm_init); a name read before that sees the command line alone. Not in kern.bootargs: only the kernel's
  * own boot-args belong here (launchd's and the shim's stay on the command line).
  */
-static char mapple_dt_args[2048];
+static char mios_dt_args[2048];
 
-void PE_mapple_dt_args_init(void);
-const char *PE_mapple_dt_args(void);
+void PE_mios_dt_args_init(void);
+const char *PE_mios_dt_args(void);
 
 void
-PE_mapple_dt_args_init(void)
+PE_mios_dt_args_init(void)
 {
 	DTEntry chosen;
 	void const *prop;
 	unsigned int size;
 
-	if (mapple_dt_args[0] != '\0' || SecureDTLookupEntry(NULL, "/chosen", &chosen) != kSuccess ||
-	    SecureDTGetProperty(chosen, "mapple-boot-args", &prop, &size) != kSuccess || size == 0) {
+	if (mios_dt_args[0] != '\0' || SecureDTLookupEntry(NULL, "/chosen", &chosen) != kSuccess ||
+	    SecureDTGetProperty(chosen, "mios-boot-args", &prop, &size) != kSuccess || size == 0) {
 		return;
 	}
-	if (size >= sizeof(mapple_dt_args)) {
-		size = sizeof(mapple_dt_args) - 1;
+	if (size >= sizeof(mios_dt_args)) {
+		size = sizeof(mios_dt_args) - 1;
 	}
-	memcpy(mapple_dt_args, prop, size);
-	mapple_dt_args[size] = '\0';
+	memcpy(mios_dt_args, prop, size);
+	mios_dt_args[size] = '\0';
 }
 
 const char *
-PE_mapple_dt_args(void)
+PE_mios_dt_args(void)
 {
-	return mapple_dt_args;
+	return mios_dt_args;
 }
 
 boolean_t
@@ -281,8 +281,8 @@ PE_parse_boot_argn(
 	int                     max_len)
 {
 	return PE_parse_boot_argn_internal(PE_boot_args(), arg_string, arg_ptr, max_len, FALSE) ||
-	       (mapple_dt_args[0] != '\0' &&
-	       PE_parse_boot_argn_internal(mapple_dt_args, arg_string, arg_ptr, max_len, FALSE));
+	       (mios_dt_args[0] != '\0' &&
+	       PE_parse_boot_argn_internal(mios_dt_args, arg_string, arg_ptr, max_len, FALSE));
 }
 
 boolean_t
@@ -292,8 +292,8 @@ PE_parse_boot_arg_str(
 	int                     strlen)
 {
 	return PE_parse_boot_argn_internal(PE_boot_args(), arg_string, arg_ptr, strlen, TRUE) ||
-	       (mapple_dt_args[0] != '\0' &&
-	       PE_parse_boot_argn_internal(mapple_dt_args, arg_string, arg_ptr, strlen, TRUE));
+	       (mios_dt_args[0] != '\0' &&
+	       PE_parse_boot_argn_internal(mios_dt_args, arg_string, arg_ptr, strlen, TRUE));
 }
 
 #if defined(CONFIG_XNUPOST)

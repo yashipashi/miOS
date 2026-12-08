@@ -21,7 +21,7 @@ struct pvrgpu_info {
 	uint32_t clock_khz;     /* current core clock (MFGPLL or the 26 MHz sub clock) */
 };
 
-/* 0 and *info filled when PVRGPU has started (mp_pvr>=1 and the GPU powered), else -1. */
+/* 0 and *info filled when PVRGPU has started (mi_pvr>=1 and the GPU powered), else -1. */
 int pvrgpu_get_info(struct pvrgpu_info *info);
 /* 1 = power the GPU up (the same sequence as at start), 0 = MFG1 down. 0 on success. */
 int pvrgpu_set_power(int on);

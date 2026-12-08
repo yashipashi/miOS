@@ -1492,10 +1492,10 @@ OSKext::iokitDaemonAvailable(void)
 	 * in, so IOKit never goes quiet: MobileGestalt (_MGWaitForDevices, e.g.
 	 * WifiAddress/UniqueDeviceID) then waits forever, and lsd hangs in
 	 * InstalledContentLibrary when it registers a plugin. Behave like an iOS
-	 * kernel built without kextd. Boot-arg mp_iokitd=1 restores the wait.
+	 * kernel built without kextd. Boot-arg mi_iokitd=1 restores the wait.
 	 */
-	int mapple_iokitd = 0;
-	if (!PE_parse_boot_argn_alias("mp_iokitd", "sweetiokitd", &mapple_iokitd, sizeof(mapple_iokitd)) || !mapple_iokitd) {
+	int mios_iokitd = 0;
+	if (!PE_parse_boot_argn_alias("mi_iokitd", "sweetiokitd", &mios_iokitd, sizeof(mios_iokitd)) || !mios_iokitd) {
 		return false;
 	}
 	return true;

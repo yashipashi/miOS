@@ -1,6 +1,6 @@
 /*
  * pvrsrvkm on XNU: debug output (pvr_debug.h), the XNU counterpart of services/server/env/linux/pvr_debug.c.
- * Fatal/error/warning always reach the kernel log; lower levels only with the boot-arg mp_pvrkm_dbg=1
+ * Fatal/error/warning always reach the kernel log; lower levels only with the boot-arg mi_pvrkm_dbg=1
  * (g_ui32PVRXnuDebugLevel), so a default run keeps the log small.
  */
 #include "img_defs.h"

@@ -1,7 +1,7 @@
 /*
- * devonn's (MT6855) cameras, behind the boot-arg mp_cam_steps: steps 0 to N-1 run (default 0, nothing; 0 on a safe
+ * devonn's (MT6855) cameras, behind the boot-arg mi_cam_steps: steps 0 to N-1 run (default 0, nothing; 0 on a safe
  * boot). mtk_cam.c hands over to this file when the ADT says MT6855 (mt6855_scp_detect). Sensor facts: devonn_cam.h
- * and mapple/research/devonn-camera-sensors.md; SoC facts: mapple/research/mt6855-camera-soc.md.
+ * and mios/research/devonn-camera-sensors.md; SoC facts: mios/research/mt6855-camera-soc.md.
  *
  * 0  read only, at boot and on the USB link's "cam status": every camera pin (mode, direction, driven and read
  *    level), topckgen's camtg muxes (the MCLKs), the CAM_MAIN and CSI_RX power domains. Nothing of CAMSYS, SENINF
@@ -25,9 +25,9 @@
 
 extern kern_return_t thread_terminate(thread_t thread);
 extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
-extern int mapple_i2c_xfer_bus(uint32_t bus, uint8_t addr, const uint8_t *wbuf, uint32_t wlen, uint8_t *rbuf, uint32_t rlen);
-extern int mapple_gpio_set(uint32_t pin, int high);                                     /* iokit/Kernel/arm/MTKIO.cpp */
-extern int mapple_gpio_get(uint32_t pin, int *high);
+extern int mios_i2c_xfer_bus(uint32_t bus, uint8_t addr, const uint8_t *wbuf, uint32_t wlen, uint8_t *rbuf, uint32_t rlen);
+extern int mios_gpio_set(uint32_t pin, int high);                                     /* iokit/Kernel/arm/MTKIO.cpp */
+extern int mios_gpio_get(uint32_t pin, int *high);
 void devonn_cam_start(uint32_t steps);                                                  /* mtk_cam.c */
 void devonn_cam_link(const char *args, char *out, size_t outLen);
 void devonn_cam_pins_i2c0(void);                                                        /* mtk_torch.c */
@@ -162,7 +162,7 @@ gpio_out(uint16_t pin, int high)
 	int now = -1;
 
 	set_mode(pin, 0);
-	return mapple_gpio_set(pin, high) == 0 && mapple_gpio_get(pin, &now) == 0 && now == (high != 0);
+	return mios_gpio_set(pin, high) == 0 && mios_gpio_get(pin, &now) == 0 && now == (high != 0);
 }
 
 static int
@@ -174,16 +174,16 @@ chip_id(const struct dcam_sensor_info *si, uint16_t *id)
 
 	if (si->page_reg) {
 		uint8_t w[2] = { si->page_reg, 0 };
-		if ((err = mapple_i2c_xfer_bus(si->bus, si->addr, w, 2, NULL, 0)) != 0) {
+		if ((err = mios_i2c_xfer_bus(si->bus, si->addr, w, 2, NULL, 0)) != 0) {
 			return err;
 		}
 	}
 	n = dcam_id_reg(si, 0, r);
-	if ((err = mapple_i2c_xfer_bus(si->bus, si->addr, r, n, &hi, 1)) != 0) {
+	if ((err = mios_i2c_xfer_bus(si->bus, si->addr, r, n, &hi, 1)) != 0) {
 		return err;
 	}
 	n = dcam_id_reg(si, 1, r);
-	if ((err = mapple_i2c_xfer_bus(si->bus, si->addr, r, n, &lo, 1)) != 0) {
+	if ((err = mios_i2c_xfer_bus(si->bus, si->addr, r, n, &lo, 1)) != 0) {
 		return err;
 	}
 	*id = (uint16_t)(hi << 8 | lo);
@@ -198,7 +198,7 @@ id_line(const struct dcam_sensor_info *si, const char *when, char *out, size_t l
 	int err = chip_id(si, &id);
 
 	if (err) {
-		say("cam: step 1: %s %s: %s\n", si->name, when, err == -1 ? "no bus (i2c node / mp_cam_steps)" : "no answer");
+		say("cam: step 1: %s %s: %s\n", si->name, when, err == -1 ? "no bus (i2c node / mi_cam_steps)" : "no answer");
 	} else {
 		say("cam: step 1: %s %s: chip ID %#06x%s\n", si->name, when, id, id == si->chip_id ? " OK" : " (unexpected)");
 	}
@@ -225,7 +225,7 @@ power(unsigned s, char *out, size_t len)
 			                                      DCAM_GPIO_DVDD_FRONT, DCAM_GPIO_AVDD, DCAM_GPIO_AVDD_MAIN,
 			                                      DCAM_GPIO_AF };
 		int level = 0;
-		if (mapple_gpio_get(railpin[k], &level) != 0 || (level && (rd(gpio, GPIO_DIR(railpin[k])) &
+		if (mios_gpio_get(railpin[k], &level) != 0 || (level && (rd(gpio, GPIO_DIR(railpin[k])) &
 		    (1u << (railpin[k] % 32))))) {
 			say("cam: step 1: rail GPIO%u is driven high or unreadable already: nothing done\n", railpin[k]);
 			return o;
@@ -347,7 +347,7 @@ devonn_cam_link(const char *args, char *out, size_t outLen)
 		}
 	}
 	if (steps < (pwr ? 2u : 1u)) {
-		snprintf(out, outLen, "cam: mp_cam_steps=%u: nothing %s\n", steps, pwr ? "powered" : "read");
+		snprintf(out, outLen, "cam: mi_cam_steps=%u: nothing %s\n", steps, pwr ? "powered" : "read");
 		return;
 	}
 	lck_mtx_lock(&dcam_lock);
@@ -364,7 +364,7 @@ boot_status(__unused void *arg, __unused wait_result_t w)
 {
 	int level;
 
-	for (int i = 0; i < 40 && mapple_gpio_get(DCAM_GPIO_DOVDD, &level) != 0; i++) {
+	for (int i = 0; i < 40 && mios_gpio_get(DCAM_GPIO_DOVDD, &level) != 0; i++) {
 		delay_for_interval(250, NSEC_PER_MSEC);
 	}
 	lck_mtx_lock(&dcam_lock);
@@ -380,7 +380,7 @@ devonn_cam_start(uint32_t s)
 	thread_t t;
 
 	steps = s > 2 ? 2 : s;
-	printf("cam: devonn, mp_cam_steps=%u%s\n", s, s > 2 ? " (only steps 0 and 1 are there)" : "");
+	printf("cam: devonn, mi_cam_steps=%u%s\n", s, s > 2 ? " (only steps 0 and 1 are there)" : "");
 	if (steps >= 1 && kernel_thread_start(boot_status, NULL, &t) == KERN_SUCCESS) {
 		thread_deallocate(t);
 	}

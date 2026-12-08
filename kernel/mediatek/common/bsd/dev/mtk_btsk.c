@@ -281,7 +281,7 @@ mtk_btsk_init(void)
 	};
 
 	read_random(&btsk_nx_ctx, sizeof(btsk_nx_ctx));
-	error = kern_nexus_register_domain_provider(NEXUS_TYPE_KERNEL_PIPE, (const uint8_t *)"mapple_bt", &dom_init, sizeof(dom_init),
+	error = kern_nexus_register_domain_provider(NEXUS_TYPE_KERNEL_PIPE, (const uint8_t *)"mios_bt", &dom_init, sizeof(dom_init),
 	    &btsk_dom_uuid);
 	if (error != 0) {
 		LOG("domain provider: %d", error);
@@ -301,7 +301,7 @@ mtk_btsk_init(void)
 	(void)kern_nexus_attr_set(nxa, NEXUS_ATTR_TX_SLOTS, 64);
 	(void)kern_nexus_attr_set(nxa, NEXUS_ATTR_RX_SLOTS, 64);
 	(void)kern_nexus_attr_set(nxa, NEXUS_ATTR_SLOT_BUF_SIZE, 2048);
-	error = kern_nexus_controller_register_provider(btsk_ncd, btsk_dom_uuid, (const uint8_t *)"com.apple.nexus.mapple_bt", &prov_init,
+	error = kern_nexus_controller_register_provider(btsk_ncd, btsk_dom_uuid, (const uint8_t *)"com.apple.nexus.mios_bt", &prov_init,
 	    sizeof(prov_init), nxa, &btsk_prov_uuid);
 	kern_nexus_attr_destroy(nxa);
 	if (error != 0) {

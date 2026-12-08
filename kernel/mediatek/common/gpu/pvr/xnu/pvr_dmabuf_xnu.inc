@@ -137,7 +137,7 @@ static XNU_DMABUF *DmaNew(PVRSRV_DEVICE_NODE *device)
 	return b;
 }
 
-int PVRXnuIOSurfaceFD(PVRSRV_DEVICE_NODE *device, struct mapple_pvr_iosurface_fd *a)
+int PVRXnuIOSurfaceFD(PVRSRV_DEVICE_NODE *device, struct mios_pvr_iosurface_fd *a)
 {
 	if (a->plane || a->flags || !device) return 22;
 	a->fd = -1;
@@ -150,7 +150,7 @@ int PVRXnuIOSurfaceFD(PVRSRV_DEVICE_NODE *device, struct mapple_pvr_iosurface_fd
 	return error;
 }
 
-int PVRXnuUserMemorySync(PVRSRV_DEVICE_NODE *device, struct mapple_pvr_user_memory_sync *a)
+int PVRXnuUserMemorySync(PVRSRV_DEVICE_NODE *device, struct mios_pvr_user_memory_sync *a)
 {
     XNU_DMABUF *b;
     if (a->after > 1) return 22;
@@ -164,14 +164,14 @@ int PVRXnuUserMemorySync(PVRSRV_DEVICE_NODE *device, struct mapple_pvr_user_memo
     return error;
 }
 
-int PVRXnuUserMemoryFD(PVRSRV_DEVICE_NODE *device, struct mapple_pvr_user_memory_fd *a)
+int PVRXnuUserMemoryFD(PVRSRV_DEVICE_NODE *device, struct mios_pvr_user_memory_fd *a)
 {
     a->fd = -1;
-    if (!device || (a->flags & ~MAPPLE_PVR_USER_READ_ONLY)) return 22;
+    if (!device || (a->flags & ~MIOS_PVR_USER_READ_ONLY)) return 22;
     XNU_DMABUF *b = DmaNew(device);
     if (!b) return 12;
     b->surface = pxk_user_memory_acquire(a->address, a->length,
-        (a->flags & MAPPLE_PVR_USER_READ_ONLY) != 0, &b->kva);
+        (a->flags & MIOS_PVR_USER_READ_ONLY) != 0, &b->kva);
     if (!b->surface) { DmaUnref(b); return 22; }
     b->size = a->length; b->cached = 1;
     int error = pxk_dmabuf_fd_create(b, DmaRef, DmaUnref, &a->fd);

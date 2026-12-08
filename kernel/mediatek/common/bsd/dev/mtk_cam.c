@@ -1,6 +1,6 @@
 /*
- * The realme 8i's cameras, behind the boot-arg mp_cam_steps: steps 0 to N-1 run (default 0, nothing; 0 on a safe
- * boot, whose line has mp_bootrec=0). Facts from realme's kernel and device tree, and Android's log of this phone.
+ * The realme 8i's cameras, behind the boot-arg mi_cam_steps: steps 0 to N-1 run (default 0, nothing; 0 on a safe
+ * boot, whose line has mi_bootrec=0). Facts from realme's kernel and device tree, and Android's log of this phone.
  *
  * 0  read only, at boot and on the USB link's "cam status": the camera pins (mode, direction, driven and read
  *    level); the LDO chip's registers 0x00-0x0F on I2C2 (it may not answer while its enable, GPIO122, is low); the
@@ -27,8 +27,8 @@
 #include "mtk_cam_ldo.h"
 
 extern kern_return_t thread_terminate(thread_t thread);
-extern int mapple_i2c_xfer_bus(uint32_t bus, uint8_t addr, const uint8_t *wbuf, uint32_t wlen, uint8_t *rbuf, uint32_t rlen);
-extern int mapple_gpio_get(uint32_t pin, int *high);                                    /* iokit/Kernel/arm/MTKIO.cpp */
+extern int mios_i2c_xfer_bus(uint32_t bus, uint8_t addr, const uint8_t *wbuf, uint32_t wlen, uint8_t *rbuf, uint32_t rlen);
+extern int mios_gpio_get(uint32_t pin, int *high);                                    /* iokit/Kernel/arm/MTKIO.cpp */
 extern void mt6781_gpio_pin(uint32_t pin, uint32_t *mode, bool *output, bool *high);   /* osfmk/arm64/mt6781_afe.c */
 extern size_t mt6781_cam_status(char *out, size_t len);                                 /* osfmk/arm64/mt6781_cam.c */
 extern size_t mt6781_cam_mclk_src(char *out, size_t len, bool *ok);
@@ -49,7 +49,7 @@ extern void devonn_cam_link(const char *args, char *out, size_t outLen);
 #define MT6781_CAM_MCLK_OFF     2
 #define MT6781_CAM_MCLK_ON      3
 
-static LCK_GRP_DECLARE(cam_grp, "mp_cam");
+static LCK_GRP_DECLARE(cam_grp, "mi_cam");
 static LCK_MTX_DECLARE(cam_lock, &cam_grp);
 static uint32_t steps;
 static char boot_line[2048];
@@ -79,9 +79,9 @@ jn1_id(const char *step, char *out, size_t len, size_t *op)
 	size_t o = *op;
 	int err;
 
-	if ((err = mapple_i2c_xfer_bus(JN1_BUS, JN1_ADDR, r0, 2, &hi, 1)) != 0 ||
-	    (err = mapple_i2c_xfer_bus(JN1_BUS, JN1_ADDR, r1, 2, &lo, 1)) != 0 ||
-	    (err = mapple_i2c_xfer_bus(JN1_BUS, JN1_ADDR, r0, 2, both, 2)) != 0) {
+	if ((err = mios_i2c_xfer_bus(JN1_BUS, JN1_ADDR, r0, 2, &hi, 1)) != 0 ||
+	    (err = mios_i2c_xfer_bus(JN1_BUS, JN1_ADDR, r1, 2, &lo, 1)) != 0 ||
+	    (err = mios_i2c_xfer_bus(JN1_BUS, JN1_ADDR, r0, 2, both, 2)) != 0) {
 		say("cam: %s: JN1 (I2C%u 0x%02x): %s\n", step, JN1_BUS, JN1_ADDR, err == -1 ? "no bus" : "no answer");
 	} else {
 		say("cam: %s: JN1 chip ID %#x (%s): 0x0000 = %02x, 0x0001 = %02x; one 2-byte read gives %02x %02x\n", step,
@@ -107,13 +107,13 @@ status(char *out, size_t len)
 		int level = -1;
 
 		mt6781_gpio_pin(pins[n].pin, &mode, &output, &high);
-		(void)mapple_gpio_get(pins[n].pin, &level);
+		(void)mios_gpio_get(pins[n].pin, &level);
 		say(" %u %s %u %s %d %d;", (uint32_t)pins[n].pin, pins[n].name, mode, output ? "out" : "in", high, level);
 	}
 	say("\n");
 	for (n = 0; n < CAM_LDO_REGS; n++) {
 		reg = (uint8_t)n;
-		if ((err = mapple_i2c_xfer_bus(CAM_LDO_BUS, CAM_LDO_ADDR, &reg, 1, &ldo[n], 1)) != 0) {
+		if ((err = mios_i2c_xfer_bus(CAM_LDO_BUS, CAM_LDO_ADDR, &reg, 1, &ldo[n], 1)) != 0) {
 			break;
 		}
 	}
@@ -143,7 +143,7 @@ status(char *out, size_t len)
 static bool
 ldo_rd(uint8_t reg, uint8_t *v)
 {
-	return mapple_i2c_xfer_bus(CAM_LDO_BUS, CAM_LDO_ADDR, &reg, 1, v, 1) == 0;
+	return mios_i2c_xfer_bus(CAM_LDO_BUS, CAM_LDO_ADDR, &reg, 1, v, 1) == 0;
 }
 
 /* The only LDO chip writes: a JN1 LDO's output at its sequence's code, or the enables, no other LDO's bit changed. */
@@ -158,7 +158,7 @@ ldo_wr(uint8_t reg, uint8_t v, uint8_t en0, uint8_t *now)
 		    v == cam_ldo_code(cam_jn1_seq[k].n, cam_jn1_seq[k].mv);
 	}
 	*now = (uint8_t)~v;
-	return allowed && mapple_i2c_xfer_bus(CAM_LDO_BUS, CAM_LDO_ADDR, w, 2, NULL, 0) == 0 && ldo_rd(reg, now) && *now == v;
+	return allowed && mios_i2c_xfer_bus(CAM_LDO_BUS, CAM_LDO_ADDR, w, 2, NULL, 0) == 0 && ldo_rd(reg, now) && *now == v;
 }
 
 /* mt6781_cam_pin's line at o; the pin is written whether or not its line fits. */
@@ -204,7 +204,7 @@ power(char *out, size_t len)
 		say("cam: step 1: nothing done\n");
 		return o;
 	}
-	(void)mapple_gpio_get(122, &level);
+	(void)mios_gpio_get(122, &level);
 	say("cam: step 1: LDO enables %#x, GPIO122 reads %d (left alone)\n", en0, level);
 	for (k = 0; k < CAM_JN1_SEQ_N; k++) {
 		q = &cam_jn1_seq[k];
@@ -283,7 +283,7 @@ mtk_cam_link(const char *args, char *out, size_t outLen)
 	}
 	pwr = strncmp(args, "power", 5) == 0;
 	if (steps < (pwr ? 2u : 1u)) {
-		snprintf(out, outLen, "cam: mp_cam_steps=%u: nothing %s\n", steps, pwr ? "powered" : "read");
+		snprintf(out, outLen, "cam: mi_cam_steps=%u: nothing %s\n", steps, pwr ? "powered" : "read");
 		return;
 	}
 	lck_mtx_lock(&cam_lock);
@@ -303,8 +303,8 @@ boot_status(__unused void *arg, __unused wait_result_t w)
 {
 	int level;
 
-	for (int i = 0; i < 40 && (mapple_gpio_get(122, &level) != 0 ||
-	    mapple_i2c_xfer_bus(CAM_LDO_BUS, CAM_LDO_ADDR, NULL, 0, NULL, 0) == -1); i++) {
+	for (int i = 0; i < 40 && (mios_gpio_get(122, &level) != 0 ||
+	    mios_i2c_xfer_bus(CAM_LDO_BUS, CAM_LDO_ADDR, NULL, 0, NULL, 0) == -1); i++) {
 		delay_for_interval(250, NSEC_PER_MSEC);
 	}
 	lck_mtx_lock(&cam_lock);
@@ -320,20 +320,20 @@ mtk_cam_start(void)
 	thread_t t;
 	uint32_t record = 1;
 
-	(void)PE_parse_boot_argn("mp_bootrec", &record, sizeof(record));
-	(void)PE_parse_boot_argn("mp_cam_steps", &steps, sizeof(steps));
+	(void)PE_parse_boot_argn("mi_bootrec", &record, sizeof(record));
+	(void)PE_parse_boot_argn("mi_cam_steps", &steps, sizeof(steps));
 	if (mt6855_scp_detect()) {
-		devonn_cam_start(steps);        /* devonn boots with mp_bootrec=0 every time: not a safe boot there */
+		devonn_cam_start(steps);        /* devonn boots with mi_bootrec=0 every time: not a safe boot there */
 		return;
 	}
 	if (record == 0) {
 		steps = 0;
 	}
 	if (steps > 2) {
-		printf("cam: mp_cam_steps=%u: only steps 0 and 1 are there, taken as 2\n", steps);
+		printf("cam: mi_cam_steps=%u: only steps 0 and 1 are there, taken as 2\n", steps);
 		steps = 2;
 	}
-	printf("cam: mp_cam_steps=%u%s\n", steps, record == 0 ? " (safe boot)" : "");
+	printf("cam: mi_cam_steps=%u%s\n", steps, record == 0 ? " (safe boot)" : "");
 	if (steps >= 1 && kernel_thread_start(boot_status, NULL, &t) == KERN_SUCCESS) {
 		thread_deallocate(t);
 	}

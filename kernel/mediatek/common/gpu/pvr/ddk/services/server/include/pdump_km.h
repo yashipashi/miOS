@@ -1111,7 +1111,7 @@ PDumpTransition(PDUMP_CONNECTION_DATA *psPDumpConnectionData,
 }
 
 #if defined(__linux__) || defined(GCC_IA32) || defined(GCC_ARM) || defined(__QNXNTO__) || defined(INTEGRITY_OS) || \
-	defined(PVR_XNU) /* mapple */
+	defined(PVR_XNU) /* mios */
 	#define PDUMPINIT	PDumpInitCommon
 	#define PDUMPDEINIT(args...)
 	#define PDUMPREG32(args...)

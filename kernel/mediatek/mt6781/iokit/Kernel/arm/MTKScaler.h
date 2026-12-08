@@ -3,17 +3,17 @@
  * conversion and copies between IOSurfaces). User-client ABI reverse-engineered from iOS 16.7.16 (20H392):
  * gpu/docs/ABI-IOSURFACEACCELERATOR.md in the viva-gpu repository.
  *
- * Boot-arg mp_scaler (the Viva Manager app sets it, MaliMetal > Acceleratori):
+ * Boot-arg mi_scaler (the Viva Manager app sets it, MaliMetal > Acceleratori):
  *   0            the service is not published: QuartzCore falls back to the GPU, but VideoToolbox's transfers between
  *                IOSurfaces give zeros (Photos, and anything scaling through VideoToolbox)
  *   1            published, transfers done by the CPU in the kernel (backend "cpu")
  *   2 (default)  published, transfers on the MDP engines (RDMA -> RSZ -> WROT) when the format and size allow it,
  *                the CPU otherwise (backend "mdp"; needs the MDP power domain: falls back to 1 if it is off)
- * mp_scaler_formats (bitmask, default 3): 1 = 32-bit RGB (BGRA/RGBA/ARGB), 2 = 4:2:0 biplanar (420v/420f) as
+ * mi_scaler_formats (bitmask, default 3): 1 = 32-bit RGB (BGRA/RGBA/ARGB), 2 = 4:2:0 biplanar (420v/420f) as
  *   source. Formats outside the mask are refused with kIOReturnUnsupported, which every client handles by
  *   falling back (VideoToolbox propagates errors of a published service, hence the mask).
  *
- * mp_scaler_cpumax (pixels, default no limit): largest destination the CPU scales or converts; bigger requests are refused
+ * mi_scaler_cpumax (pixels, default no limit): largest destination the CPU scales or converts; bigger requests are refused
  *   with kIOReturnUnsupported. QuartzCore then uses the GPU (its whole-screen reductions, 1125x2436 -> 787x1705, cost
  *   tens of milliseconds on the CPU against ~2 ms on the GPU), but VideoToolbox gives zeros: with the MDP backend the
  *   CPU only gets what the MDP cannot take, so it takes everything. Same-size copies of one RGB format are always done.
@@ -28,7 +28,7 @@
 #include <IOKit/IOLocks.h>
 
 /* Selector 1 request (0x170 bytes), see the ABI document section 2.2 */
-struct mapple_scaler_request {
+struct mios_scaler_request {
 	uint32_t srcID, dstID;
 	uint64_t callback, refcon, refcon2;
 	uint64_t flags;
@@ -45,17 +45,17 @@ struct mapple_scaler_request {
 };
 
 enum {
-	kMappleScalerFlagTransformMask    = 0x7,
-	kMappleScalerFlagNearest          = 1ull << 7,
-	kMappleScalerFlagSkipAsync        = 1ull << 10,
-	kMappleScalerFlagAlphaOverride    = 1ull << 18,
-	kMappleScalerFlagBorderFill       = 1ull << 28,
-	kMappleScalerFlagHistogram        = 1ull << 29,
-	kMappleScalerFlagZeroFill         = 1ull << 30,
+	kMiOSScalerFlagTransformMask    = 0x7,
+	kMiOSScalerFlagNearest          = 1ull << 7,
+	kMiOSScalerFlagSkipAsync        = 1ull << 10,
+	kMiOSScalerFlagAlphaOverride    = 1ull << 18,
+	kMiOSScalerFlagBorderFill       = 1ull << 28,
+	kMiOSScalerFlagHistogram        = 1ull << 29,
+	kMiOSScalerFlagZeroFill         = 1ull << 30,
 };
 
-class MappleSurface;
-struct mapple_mdp;
+class MiOSSurface;
+struct mios_mdp;
 
 class AppleM2ScalerCSCDriver : public IOService {
 	OSDeclareDefaultStructors(AppleM2ScalerCSCDriver);
@@ -65,11 +65,11 @@ public:
 	    IOUserClient **handler) APPLE_KEXT_OVERRIDE;
 
 	/* Selector 1: does the transfer (synchronously) and returns its status. */
-	IOReturn transfer(const struct mapple_scaler_request *req, task_t task);
+	IOReturn transfer(const struct mios_scaler_request *req, task_t task);
 	void noteCustomFilter(void) { fCustomFilters++; }
 
 private:
-	IOReturn transferLocked(const struct mapple_scaler_request *req, MappleSurface *src, MappleSurface *dst,
+	IOReturn transferLocked(const struct mios_scaler_request *req, MiOSSurface *src, MiOSSurface *dst,
 	    const char **backend);
 	void publishStats(void);
 
@@ -77,7 +77,7 @@ private:
 	int       fMode;
 	uint32_t  fFormats;
 	uint32_t  fCpuMax;          /* largest destination (pixels) the CPU scales / converts */
-	struct mapple_mdp *fMdp;      /* NULL = CPU only */
+	struct mios_mdp *fMdp;      /* NULL = CPU only */
 	uint64_t  fTransfers, fCpu, fMdpDone, fUnsupported, fErrors, fBytes, fNs, fCustomFilters, fClients;
 	uint64_t  fLastPublish;
 };
@@ -100,12 +100,12 @@ private:
 };
 
 /*
- * MDP backend (MTKMDP.cpp). mapple_mdp_create returns NULL when the engines cannot be used (power domain off,
- * boot-arg). mapple_mdp_transfer returns kIOReturnUnsupported for anything it does not handle, so the caller
+ * MDP backend (MTKMDP.cpp). mios_mdp_create returns NULL when the engines cannot be used (power domain off,
+ * boot-arg). mios_mdp_transfer returns kIOReturnUnsupported for anything it does not handle, so the caller
  * falls back to the CPU.
  */
-struct mapple_mdp *mapple_mdp_create(void);
-IOReturn mapple_mdp_transfer(struct mapple_mdp *mdp, MappleSurface *src, MappleSurface *dst,
+struct mios_mdp *mios_mdp_create(void);
+IOReturn mios_mdp_transfer(struct mios_mdp *mdp, MiOSSurface *src, MiOSSurface *dst,
     uint32_t sx, uint32_t sy, uint32_t sw, uint32_t sh, uint32_t dx, uint32_t dy, uint32_t dw, uint32_t dh,
     uint64_t flags);
 

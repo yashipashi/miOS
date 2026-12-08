@@ -6,7 +6,7 @@
  *
  * Differences from stock:
  *   - Physical memory: one heap for every usage (GPU local, CPU local, FW main/config/code/data). By default
- *     UMA (OS pages, physmem_osmem_xnu.c), as stock; with a carve-out (boot-arg mp_pvrkm_mb=N, PVRKM.cpp) an
+ *     UMA (OS pages, physmem_osmem_xnu.c), as stock; with a carve-out (boot-arg mi_pvrkm_mb=N, PVRKM.cpp) an
  *     LMA heap over it instead, which gives physically contiguous GPU memory (simpler to debug).
  *   - Production devonn uses the trusted firmware assignment and callbacks.
  *     The host bridge model exercises the ordinary system-memory heap.

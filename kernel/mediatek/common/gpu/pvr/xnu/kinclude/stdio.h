@@ -1,4 +1,4 @@
-/* mapple: kernel-only <stdio.h> for the DDK translation units: only the printf family libkern has. */
+/* mios: kernel-only <stdio.h> for the DDK translation units: only the printf family libkern has. */
 #ifndef PVR_XNU_STDIO_H
 #define PVR_XNU_STDIO_H
 #include <stddef.h>

@@ -312,7 +312,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 /*
  * FW MMU contexts
  */
-/* mapple: the stock devonn rgx.fw is built for the trusted-device km (pvrsrvkm_mt6855_sec.ko) and reads Host/FW
+/* mios: the stock devonn rgx.fw is built for the trusted-device km (pvrsrvkm_mt6855_sec.ko) and reads Host/FW
  * data through MMU context 7; the XNU km is not a TD build but must program context 7 too (seen on the phone:
  * META MMU fault, context 7, Cat Base Reg, reading RGXFWIF_SYSINIT at 0xE1C3FF0000). */
 #if defined(SUPPORT_TRUSTED_DEVICE) || defined(PVR_XNU)

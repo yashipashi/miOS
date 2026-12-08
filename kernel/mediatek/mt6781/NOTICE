@@ -1,4 +1,4 @@
-Open Mapple: the MediaTek MT6781's layer of the XNU kernel.
+miOS: the MediaTek MT6781's layer of the XNU kernel.
 
 - mtk/mt6781/: built into Apple's XNU, so under the Apple Public Source License 2.0 (LICENSE.APSL), as HakiOS's
   kernel code is. Started in HakiOS (github.com/oosexgang/hakios-xnu-kernel).
