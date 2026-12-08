@@ -7,6 +7,20 @@ miOS is a fork of [Open Mapple](https://github.com/open-mapple/manifest), which 
 (MT6781). It keeps that project's history: each of Open Mapple's repositories is merged in under its old path,
 renamed from `mapple` to `mios`.
 
+## Highlights
+
+1. **Android compatibility layer** (`mios/gpu/android-compat/`): iOS loads and runs the phone's own Android vendor
+   libraries, through a bionic-style linker, libhybris, libunwind and stubs for Android's libc. This is what makes the
+   port feasible: rather than rewriting closed drivers, miOS runs MediaTek's. It is not tied to one driver or one phone.
+   The GPU driver runs through it today. The same path could carry the camera, modem and sensor libraries, and other
+   MediaTek phones.
+2. **Hardware-accelerated iOS on a non-Apple GPU** (`mios/gpu/`): iOS's Metal and Core Animation run on the PowerVR GPU.
+   Metal is translated to Vulkan (`metal2vulkan`) and runs on the vendor Vulkan driver (through the layer above), on
+   top of an XNU kernel driver for the GPU. This is what gives the phone a usable, native-feeling interface.
+3. **Cellular bridge** (`mios/cellular/`, `kernel/mediatek/common/bsd/dev/mt6855_*`): iOS's CommCenter, which
+   expects a Qualcomm-style modem, talks to MediaTek's modem over CCCI and AT commands. It is specific to MediaTek
+   modems, and calls and data are not yet proven end to end.
+
 ## Layout
 
 | Path | What |
