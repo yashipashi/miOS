@@ -17,9 +17,54 @@ renamed from `mapple` to `mios`.
 2. **Hardware-accelerated iOS on a non-Apple GPU** (`mios/gpu/`): iOS's Metal and Core Animation run on the PowerVR GPU.
    Metal is translated to Vulkan (`metal2vulkan`) and runs on the vendor Vulkan driver (through the layer above), on
    top of an XNU kernel driver for the GPU. This is what gives the phone a usable, native-feeling interface.
-3. **Cellular bridge** (`mios/cellular/`, `kernel/mediatek/common/bsd/dev/mt6855_*`): iOS's CommCenter, which
-   expects a Qualcomm-style modem, talks to MediaTek's modem over CCCI and AT commands. It is specific to MediaTek
-   modems, and calls and data are not yet proven end to end.
+3. **Cellular bridge** (`mios/cellular/`, `kernel/mediatek/common/bsd/dev/mt6855_*`): iOS's own CommCenter, which
+   expects a Qualcomm modem, runs on an emulated Qualcomm baseband: the kernel speaks QMI to it and drives MediaTek's
+   modem over CCCI and AT commands. Calls both ways with audio, SMS, the carrier name and LTE data work through
+   stock iOS. It is specific to MediaTek modems.
+
+## Status on devonn (8 Dec 2026)
+
+### Working
+
+| Area | Notes |
+|---|---|
+| Boot, home screen, touch | iOS 16 boots to SpringBoard; Chipone ICNL9922 touch screen |
+| GPU | Metal on the PowerVR BXM-8-256 through the vendor Vulkan driver: hardware-accelerated UI and video playback |
+| Storage and memory | UFS userdata as the root, grown online to ~235 GB; 5.7 GB of the 6 GB RAM usable |
+| Cellular | calls both ways with audio, SMS, carrier name, LTE data, through stock CommCenter |
+| Wi-Fi | joins networks and streams (YouTube in Safari) |
+| Audio | speaker and earpiece outputs (AW88394 amplifiers), call audio |
+| Vibration | iOS haptics on the AW8622x motor |
+| Battery | level and charging through the MT6375 charger and fuel gauge |
+| Sensors | accelerometer and device orientation from the MT6855 sensor hub (SCP) |
+| CPU | all 8 cores run |
+| Apps | Apple's apps install; unencrypted third-party apps run when registered directly (installd rejects ad-hoc signatures) |
+| Volume up | to the iOS volume indicator |
+
+### Buggy or partial
+
+| Area | Problem |
+|---|---|
+| Rotation | the screen rotates one turn late: iOS gets each orientation within milliseconds, but Safari/SpringBoard act on it only after the next change. Full-screen video does not switch to landscape |
+| Stability | the phone can hang without a panic under memory pressure (needs a long press to recover) |
+| SpringBoard | can get stuck sending every launched app to the background; restarting SpringBoard clears it |
+| Display | frames are copied into the bootloader's framebuffer; the MT6855 display pipe has no driver yet |
+| Power and volume-down buttons | read through the PMIC over SPMI; a real press is not confirmed yet |
+| Logs | the unified log store grows without limit; the GPU firmware driver repeats one warning constantly |
+| Thermal | no thermal driver and no battery temperature yet: keep heavy use short |
+| App Store apps | FairPlay-encrypted, so they cannot run |
+
+### Written, not yet tested on the phone
+
+| Area | State |
+|---|---|
+| Cameras | four sensors (50 MP main, 2 MP macro, 2 MP depth, 16 MP front): power-up and chip-ID step done (`devonn_cam.c`); streaming, debayering and the iOS camera still to do |
+| Flashlight | AW36515 flash driver behind iOS's torch (Control Center and lock screen) |
+
+### Not tried yet
+
+Gyroscope, compass, ambient light (auto-brightness), proximity (screen off in calls), microphone outside calls,
+speakerphone during calls, Bluetooth, GPS, 5G, fingerprint reader, joining Wi-Fi from Settings by hand.
 
 ## Layout
 
