@@ -1,0 +1,76 @@
+iokit/Families/IONVRAM/IONVRAMController.cpp				optional iokitcpp
+
+# Power Domains
+iokit/Kernel/IOPMrootDomain.cpp    					optional iokitcpp
+
+# SMP
+iokit/Kernel/arm/AppleARMSMP.cpp    					optional iokitcpp
+
+# MT6781 device-tree platform (empty translation unit on other boards)
+iokit/Kernel/arm/MapplePlatformExpert.cpp                         optional iokitcpp
+
+iokit/Kernel/arm/MappleCPU.cpp                                    optional iokitcpp
+iokit/Kernel/arm/MappleEntitlements.cpp                           optional iokitcpp
+iokit/Kernel/arm/MappleKeyStore.cpp                               optional iokitcpp
+iokit/Kernel/arm/MappleWatchdog.cpp                               optional iokitcpp
+iokit/Kernel/arm/MappleAMFI.cpp                                   optional iokitcpp
+iokit/Kernel/arm/MappleSurface.cpp                                optional iokitcpp
+iokit/Kernel/arm/MappleFramebuffer.cpp                            optional iokitcpp
+iokit/Kernel/arm/MappleGIC.cpp                                    optional iokitcpp
+iokit/Kernel/arm/MTKPwrap.cpp                                   optional iokitcpp
+iokit/Kernel/arm/MTKEINT.cpp                                    optional iokitcpp
+iokit/Kernel/arm/MT6358PMIC.cpp                                    optional iokitcpp
+iokit/Kernel/arm/MTKIO.cpp                                      optional iokitcpp
+iokit/Kernel/arm/MappleGPU.cpp                                     optional iokitcpp
+iokit/Kernel/arm/MappleGPUUserClient.cpp                           optional iokitcpp
+iokit/Kernel/arm/MapplePowerSource.cpp                                optional iokitcpp
+iokit/Kernel/arm/BQ27Z561Battery.cpp                                 optional iokitcpp
+iokit/Kernel/arm/MT6631WiFi.cpp                                    optional iokitcpp
+iokit/Kernel/arm/MT6631WLAN.cpp                                    optional iokitcpp
+iokit/Kernel/arm/MappleBluetooth.cpp                               optional iokitcpp
+iokit/Kernel/arm/MTKScaler.cpp                                  optional iokitcpp
+iokit/Kernel/arm/MTKMDP.cpp                                     optional iokitcpp
+iokit/Kernel/arm/MTKJPEGHW.cpp                                  optional iokitcpp
+iokit/Kernel/arm/MTKJPEG.cpp                                    optional iokitcpp
+iokit/Kernel/arm/hid/MappleHID.cpp                                optional iokitcpp
+iokit/Kernel/arm/hid/MappleSPU.cpp                                optional iokitcpp
+iokit/Kernel/arm/hid/MTKKeypad.cpp                              optional iokitcpp
+iokit/Kernel/arm/hid/MT6358Keys.cpp                            optional iokitcpp
+iokit/Kernel/arm/hid/GT9896.cpp                              optional iokitcpp
+iokit/Kernel/arm/hid/ILI7807S.cpp                          optional iokitcpp
+iokit/Kernel/arm/hid/IOHIDEvent.cpp                              optional iokitcpp
+iokit/Kernel/arm/hid/IOHIDEventServiceQueue.cpp                  optional iokitcpp
+iokit/Kernel/arm/hid/IOHIDEventServiceUserClient.cpp             optional iokitcpp
+iokit/Kernel/arm/hid/IOHIDResource.cpp                           optional iokitcpp
+iokit/Kernel/arm/hid/IOHIDResourceUserClient.cpp                 optional iokitcpp
+iokit/Kernel/arm/hid/IOHIDUserDevice.cpp                         optional iokitcpp
+iokit/Kernel/arm/hid/IOHIDDevice.cpp                             optional iokitcpp
+iokit/Kernel/arm/hid/IOHIDInterface.cpp                          optional iokitcpp
+iokit/Kernel/arm/hid/IOHIDElementPrivate.cpp                     optional iokitcpp
+iokit/Kernel/arm/hid/IOHIDElementContainer.cpp                   optional iokitcpp
+iokit/Kernel/arm/hid/IOHIDDeviceElementContainer.cpp             optional iokitcpp
+iokit/Kernel/arm/hid/IOHIDEventQueue.cpp                         optional iokitcpp
+iokit/Kernel/arm/hid/IOHIDEventSource.cpp                        optional iokitcpp
+iokit/Kernel/arm/hid/IOHIDFamilyPrivate.cpp                      optional iokitcpp
+iokit/Kernel/arm/hid/MappleHIDKeyboard.cpp                       optional iokitcpp
+iokit/Kernel/arm/hid/HIDCheckReport.c                            optional iokitcpp
+iokit/Kernel/arm/hid/HIDCountDescriptorItems.c                   optional iokitcpp
+iokit/Kernel/arm/hid/HIDGetButtonCaps.c                          optional iokitcpp
+iokit/Kernel/arm/hid/HIDGetCaps.c                                optional iokitcpp
+iokit/Kernel/arm/hid/HIDGetCollectionNodes.c                     optional iokitcpp
+iokit/Kernel/arm/hid/HIDGetData.c                                optional iokitcpp
+iokit/Kernel/arm/hid/HIDGetUsageValue.c                          optional iokitcpp
+iokit/Kernel/arm/hid/HIDGetValueCaps.c                           optional iokitcpp
+iokit/Kernel/arm/hid/HIDHasUsage.c                               optional iokitcpp
+iokit/Kernel/arm/hid/HIDIsButtonOrValue.c                        optional iokitcpp
+iokit/Kernel/arm/hid/HIDNextItem.c                               optional iokitcpp
+iokit/Kernel/arm/hid/HIDOpenCloseDescriptor.c                    optional iokitcpp
+iokit/Kernel/arm/hid/HIDParseDescriptor.c                        optional iokitcpp
+iokit/Kernel/arm/hid/HIDPostProcessRIValue.c                     optional iokitcpp
+iokit/Kernel/arm/hid/HIDProcessCollection.c                      optional iokitcpp
+iokit/Kernel/arm/hid/HIDProcessGlobalItem.c                      optional iokitcpp
+iokit/Kernel/arm/hid/HIDProcessLocalItem.c                       optional iokitcpp
+iokit/Kernel/arm/hid/HIDProcessMainItem.c                        optional iokitcpp
+iokit/Kernel/arm/hid/HIDProcessReportItem.c                      optional iokitcpp
+iokit/Kernel/arm/hid/HIDScaleUsageValue.c                        optional iokitcpp
+iokit/Kernel/arm/hid/HIDUsageInRange.c                           optional iokitcpp
