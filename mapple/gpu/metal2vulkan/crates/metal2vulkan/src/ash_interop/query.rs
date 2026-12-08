@@ -362,6 +362,9 @@ struct FeatureChain {
     portability_subset: avk::PhysicalDevicePortabilitySubsetFeaturesKHR<'static>,
     generated_commands: GeneratedCommandsFeatures,
     mesh_shader: avk::PhysicalDeviceMeshShaderFeaturesEXT<'static>,
+    /// mapple: a Vulkan 1.1 device's 1.1 and 1.2 features, read through their own structures
+    /// ([`Promoted`]) and folded into `v11` and `v12`.
+    promoted: PromotedFeatures,
 }
 
 const EXT_IMAGE_ROBUSTNESS: &[&str] = &["VK_EXT_image_robustness"];
@@ -416,6 +419,389 @@ const EXT_ACCELERATION_STRUCTURE: &[&str] = &["VK_KHR_acceleration_structure"];
 const EXT_PORTABILITY_SUBSET: &[&str] = &["VK_KHR_portability_subset"];
 const EXT_GENERATED_COMMANDS: &[&str] = &["VK_EXT_device_generated_commands"];
 const EXT_MESH_SHADER: &[&str] = &["VK_EXT_mesh_shader"];
+
+// ---- mapple: the lower floor (a Vulkan 1.1 device read through its promoted extensions) ----
+
+/// mapple: the fork's lower floor, the runtime's choice (`METAL2VULKAN_FLOOR`, the runtime's
+/// `pvr_floor::FLOOR_ENV`): `vk11` reads an effective Vulkan 1.1 device through its promoted
+/// extensions; `vk11-force` reads any device as the PowerVR driver too ([`PVR_API_VERSION`],
+/// [`PVR_DEVICE_EXTENSIONS`]). Unset or anything else: upstream's query.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LowerFloor {
+    Off,
+    Vk11,
+    Vk11Force,
+}
+
+impl LowerFloor {
+    /// The floor `METAL2VULKAN_FLOOR` names.
+    pub(crate) fn from_env() -> LowerFloor {
+        match std::env::var("METAL2VULKAN_FLOOR").as_deref() {
+            Ok("vk11") => LowerFloor::Vk11,
+            Ok("vk11-force") => LowerFloor::Vk11Force,
+            _ => LowerFloor::Off,
+        }
+    }
+}
+
+const V1_1: ApiVersion = ApiVersion { major: 1, minor: 1 };
+
+/// mapple: the PowerVR driver's version (1.1.170), which `vk11-force` reads any device as.
+pub(crate) const PVR_API_VERSION: u32 = avk::make_api_version(0, 1, 1, 170);
+
+/// mapple: the PowerVR driver's device extensions, which `vk11-force` filters any device's to: a
+/// copy of the runtime's `pvr_floor::PVR_DEVICE_EXTENSIONS` (the translator does not depend on
+/// the runtime). Keep the two equal.
+pub(crate) const PVR_DEVICE_EXTENSIONS: &[&str] = &[
+    "VK_KHR_swapchain",
+    "VK_EXT_4444_formats",
+    "VK_EXT_blend_operation_advanced",
+    "VK_EXT_buffer_device_address",
+    "VK_EXT_conditional_rendering",
+    "VK_EXT_custom_border_color",
+    "VK_EXT_debug_marker",
+    "VK_EXT_descriptor_indexing",
+    "VK_EXT_device_memory_report",
+    "VK_EXT_external_memory_dma_buf",
+    "VK_EXT_host_query_reset",
+    "VK_EXT_image_robustness",
+    "VK_EXT_index_type_uint8",
+    "VK_EXT_line_rasterization",
+    "VK_EXT_pipeline_creation_cache_control",
+    "VK_EXT_provoking_vertex",
+    "VK_EXT_queue_family_foreign",
+    "VK_EXT_scalar_block_layout",
+    "VK_EXT_separate_stencil_usage",
+    "VK_EXT_shader_subgroup_vote",
+    "VK_EXT_texel_buffer_alignment",
+    "VK_EXT_vertex_attribute_divisor",
+    "VK_KHR_16bit_storage",
+    "VK_KHR_8bit_storage",
+    "VK_KHR_bind_memory2",
+    "VK_KHR_buffer_device_address",
+    "VK_KHR_copy_commands2",
+    "VK_KHR_create_renderpass2",
+    "VK_KHR_dedicated_allocation",
+    "VK_KHR_depth_stencil_resolve",
+    "VK_KHR_descriptor_update_template",
+    "VK_KHR_device_group",
+    "VK_KHR_draw_indirect_count",
+    "VK_KHR_driver_properties",
+    "VK_KHR_external_fence",
+    "VK_KHR_external_fence_fd",
+    "VK_KHR_external_memory",
+    "VK_KHR_external_memory_fd",
+    "VK_KHR_external_semaphore",
+    "VK_KHR_external_semaphore_fd",
+    "VK_KHR_get_memory_requirements2",
+    "VK_KHR_image_format_list",
+    "VK_KHR_imageless_framebuffer",
+    "VK_KHR_maintenance1",
+    "VK_KHR_maintenance2",
+    "VK_KHR_maintenance3",
+    "VK_KHR_multiview",
+    "VK_KHR_push_descriptor",
+    "VK_KHR_relaxed_block_layout",
+    "VK_KHR_sampler_mirror_clamp_to_edge",
+    "VK_KHR_sampler_ycbcr_conversion",
+    "VK_KHR_separate_depth_stencil_layouts",
+    "VK_KHR_shader_clock",
+    "VK_KHR_shader_draw_parameters",
+    "VK_KHR_shader_float_controls",
+    "VK_KHR_shader_float16_int8",
+    "VK_KHR_shader_non_semantic_info",
+    "VK_KHR_shader_subgroup_extended_types",
+    "VK_KHR_spirv_1_4",
+    "VK_KHR_storage_buffer_storage_class",
+    "VK_KHR_synchronization2",
+    "VK_KHR_timeline_semaphore",
+    "VK_KHR_uniform_buffer_standard_layout",
+    "VK_KHR_variable_pointers",
+    "VK_KHR_vulkan_memory_model",
+    // A host device under vk11-force keeps the portability subset Vulkan requires enabled.
+    "VK_KHR_portability_subset",
+];
+
+const EXT_SPIRV_1_4: &str = "VK_KHR_spirv_1_4";
+
+/// mapple: the 1.2-promoted feature and property structures of a Vulkan 1.1 device, which are
+/// chained where their extensions are listed (the 1.1 core ones always), and the extensions whose
+/// presence alone is a 1.2 feature.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Promoted {
+    storage8: bool,
+    atomic_int64: bool,
+    float16_int8: bool,
+    indexing: bool,
+    scalar: bool,
+    imageless: bool,
+    ubo_std: bool,
+    subgroup_ext: bool,
+    separate_ds: bool,
+    query_reset: bool,
+    timeline: bool,
+    bda: bool,
+    memory_model: bool,
+    driver: bool,
+    float_controls: bool,
+    resolve: bool,
+    minmax: bool,
+    mirror_clamp: bool,
+    draw_indirect_count: bool,
+    viewport_layer: bool,
+}
+
+impl Promoted {
+    fn of(x: &Exposure) -> Promoted {
+        let e = |n: &str| x.ext(&[n]);
+        Promoted {
+            storage8: e("VK_KHR_8bit_storage"),
+            atomic_int64: e("VK_KHR_shader_atomic_int64"),
+            float16_int8: e("VK_KHR_shader_float16_int8"),
+            indexing: e("VK_EXT_descriptor_indexing"),
+            scalar: e("VK_EXT_scalar_block_layout"),
+            imageless: e("VK_KHR_imageless_framebuffer"),
+            ubo_std: e("VK_KHR_uniform_buffer_standard_layout"),
+            subgroup_ext: e("VK_KHR_shader_subgroup_extended_types"),
+            separate_ds: e("VK_KHR_separate_depth_stencil_layouts"),
+            query_reset: e("VK_EXT_host_query_reset"),
+            timeline: e("VK_KHR_timeline_semaphore"),
+            bda: e("VK_KHR_buffer_device_address"),
+            memory_model: e("VK_KHR_vulkan_memory_model"),
+            driver: e("VK_KHR_driver_properties"),
+            float_controls: e("VK_KHR_shader_float_controls"),
+            resolve: e("VK_KHR_depth_stencil_resolve"),
+            minmax: e("VK_EXT_sampler_filter_minmax"),
+            mirror_clamp: e("VK_KHR_sampler_mirror_clamp_to_edge"),
+            draw_indirect_count: e("VK_KHR_draw_indirect_count"),
+            viewport_layer: e("VK_EXT_shader_viewport_index_layer"),
+        }
+    }
+}
+
+/// mapple: the feature structures [`Promoted`] chains.
+#[derive(Default)]
+struct PromotedFeatures {
+    storage16: avk::PhysicalDevice16BitStorageFeatures<'static>,
+    multiview: avk::PhysicalDeviceMultiviewFeatures<'static>,
+    variable_pointers: avk::PhysicalDeviceVariablePointersFeatures<'static>,
+    ycbcr: avk::PhysicalDeviceSamplerYcbcrConversionFeatures<'static>,
+    draw_parameters: avk::PhysicalDeviceShaderDrawParametersFeatures<'static>,
+    storage8: avk::PhysicalDevice8BitStorageFeatures<'static>,
+    atomic_int64: avk::PhysicalDeviceShaderAtomicInt64Features<'static>,
+    float16_int8: avk::PhysicalDeviceShaderFloat16Int8Features<'static>,
+    indexing: avk::PhysicalDeviceDescriptorIndexingFeatures<'static>,
+    scalar: avk::PhysicalDeviceScalarBlockLayoutFeatures<'static>,
+    imageless: avk::PhysicalDeviceImagelessFramebufferFeatures<'static>,
+    ubo_std: avk::PhysicalDeviceUniformBufferStandardLayoutFeatures<'static>,
+    subgroup_ext: avk::PhysicalDeviceShaderSubgroupExtendedTypesFeatures<'static>,
+    separate_ds: avk::PhysicalDeviceSeparateDepthStencilLayoutsFeatures<'static>,
+    query_reset: avk::PhysicalDeviceHostQueryResetFeatures<'static>,
+    timeline: avk::PhysicalDeviceTimelineSemaphoreFeatures<'static>,
+    bda: avk::PhysicalDeviceBufferDeviceAddressFeatures<'static>,
+    memory_model: avk::PhysicalDeviceVulkanMemoryModelFeatures<'static>,
+}
+
+/// mapple: the property structures [`Promoted`] chains.
+#[derive(Default)]
+struct PromotedProperties {
+    subgroup: avk::PhysicalDeviceSubgroupProperties<'static>,
+    maintenance3: avk::PhysicalDeviceMaintenance3Properties<'static>,
+    multiview: avk::PhysicalDeviceMultiviewProperties<'static>,
+    driver: avk::PhysicalDeviceDriverProperties<'static>,
+    float_controls: avk::PhysicalDeviceFloatControlsProperties<'static>,
+    indexing: avk::PhysicalDeviceDescriptorIndexingProperties<'static>,
+    resolve: avk::PhysicalDeviceDepthStencilResolveProperties<'static>,
+    timeline: avk::PhysicalDeviceTimelineSemaphoreProperties<'static>,
+    minmax: avk::PhysicalDeviceSamplerFilterMinmaxProperties<'static>,
+}
+
+/// mapple: fold a 1.1 device's promoted feature structures into `c.v11` and `c.v12` (the
+/// runtime's `pvr_floor::query_promoted` does the same for its floor). A structure that was not
+/// chained is zeroed, so its members fold to false; an extension whose presence is the feature
+/// folds to its presence.
+fn fold_promoted_features(c: &mut FeatureChain, p: Promoted) {
+    let q = &c.promoted;
+    let present = |b: bool| if b { avk::TRUE } else { avk::FALSE };
+    let v11 = &mut c.v11;
+    v11.storage_buffer16_bit_access = q.storage16.storage_buffer16_bit_access;
+    v11.uniform_and_storage_buffer16_bit_access =
+        q.storage16.uniform_and_storage_buffer16_bit_access;
+    v11.storage_push_constant16 = q.storage16.storage_push_constant16;
+    v11.storage_input_output16 = q.storage16.storage_input_output16;
+    v11.multiview = q.multiview.multiview;
+    v11.multiview_geometry_shader = q.multiview.multiview_geometry_shader;
+    v11.multiview_tessellation_shader = q.multiview.multiview_tessellation_shader;
+    v11.variable_pointers_storage_buffer = q.variable_pointers.variable_pointers_storage_buffer;
+    v11.variable_pointers = q.variable_pointers.variable_pointers;
+    v11.sampler_ycbcr_conversion = q.ycbcr.sampler_ycbcr_conversion;
+    v11.shader_draw_parameters = q.draw_parameters.shader_draw_parameters;
+
+    let v12 = &mut c.v12;
+    v12.sampler_mirror_clamp_to_edge = present(p.mirror_clamp);
+    v12.draw_indirect_count = present(p.draw_indirect_count);
+    v12.storage_buffer8_bit_access = q.storage8.storage_buffer8_bit_access;
+    v12.uniform_and_storage_buffer8_bit_access = q.storage8.uniform_and_storage_buffer8_bit_access;
+    v12.storage_push_constant8 = q.storage8.storage_push_constant8;
+    v12.shader_buffer_int64_atomics = q.atomic_int64.shader_buffer_int64_atomics;
+    v12.shader_shared_int64_atomics = q.atomic_int64.shader_shared_int64_atomics;
+    v12.shader_float16 = q.float16_int8.shader_float16;
+    v12.shader_int8 = q.float16_int8.shader_int8;
+    v12.descriptor_indexing = present(p.indexing);
+    let i = &q.indexing;
+    v12.shader_input_attachment_array_dynamic_indexing =
+        i.shader_input_attachment_array_dynamic_indexing;
+    v12.shader_uniform_texel_buffer_array_dynamic_indexing =
+        i.shader_uniform_texel_buffer_array_dynamic_indexing;
+    v12.shader_storage_texel_buffer_array_dynamic_indexing =
+        i.shader_storage_texel_buffer_array_dynamic_indexing;
+    v12.shader_uniform_buffer_array_non_uniform_indexing =
+        i.shader_uniform_buffer_array_non_uniform_indexing;
+    v12.shader_sampled_image_array_non_uniform_indexing =
+        i.shader_sampled_image_array_non_uniform_indexing;
+    v12.shader_storage_buffer_array_non_uniform_indexing =
+        i.shader_storage_buffer_array_non_uniform_indexing;
+    v12.shader_storage_image_array_non_uniform_indexing =
+        i.shader_storage_image_array_non_uniform_indexing;
+    v12.shader_input_attachment_array_non_uniform_indexing =
+        i.shader_input_attachment_array_non_uniform_indexing;
+    v12.shader_uniform_texel_buffer_array_non_uniform_indexing =
+        i.shader_uniform_texel_buffer_array_non_uniform_indexing;
+    v12.shader_storage_texel_buffer_array_non_uniform_indexing =
+        i.shader_storage_texel_buffer_array_non_uniform_indexing;
+    v12.descriptor_binding_uniform_buffer_update_after_bind =
+        i.descriptor_binding_uniform_buffer_update_after_bind;
+    v12.descriptor_binding_sampled_image_update_after_bind =
+        i.descriptor_binding_sampled_image_update_after_bind;
+    v12.descriptor_binding_storage_image_update_after_bind =
+        i.descriptor_binding_storage_image_update_after_bind;
+    v12.descriptor_binding_storage_buffer_update_after_bind =
+        i.descriptor_binding_storage_buffer_update_after_bind;
+    v12.descriptor_binding_uniform_texel_buffer_update_after_bind =
+        i.descriptor_binding_uniform_texel_buffer_update_after_bind;
+    v12.descriptor_binding_storage_texel_buffer_update_after_bind =
+        i.descriptor_binding_storage_texel_buffer_update_after_bind;
+    v12.descriptor_binding_update_unused_while_pending =
+        i.descriptor_binding_update_unused_while_pending;
+    v12.descriptor_binding_partially_bound = i.descriptor_binding_partially_bound;
+    v12.descriptor_binding_variable_descriptor_count =
+        i.descriptor_binding_variable_descriptor_count;
+    v12.runtime_descriptor_array = i.runtime_descriptor_array;
+    v12.sampler_filter_minmax = present(p.minmax);
+    v12.scalar_block_layout = q.scalar.scalar_block_layout;
+    v12.imageless_framebuffer = q.imageless.imageless_framebuffer;
+    v12.uniform_buffer_standard_layout = q.ubo_std.uniform_buffer_standard_layout;
+    v12.shader_subgroup_extended_types = q.subgroup_ext.shader_subgroup_extended_types;
+    v12.separate_depth_stencil_layouts = q.separate_ds.separate_depth_stencil_layouts;
+    v12.host_query_reset = q.query_reset.host_query_reset;
+    v12.timeline_semaphore = q.timeline.timeline_semaphore;
+    v12.buffer_device_address = q.bda.buffer_device_address;
+    v12.buffer_device_address_capture_replay = q.bda.buffer_device_address_capture_replay;
+    v12.buffer_device_address_multi_device = q.bda.buffer_device_address_multi_device;
+    v12.vulkan_memory_model = q.memory_model.vulkan_memory_model;
+    v12.vulkan_memory_model_device_scope = q.memory_model.vulkan_memory_model_device_scope;
+    v12.vulkan_memory_model_availability_visibility_chains = q
+        .memory_model
+        .vulkan_memory_model_availability_visibility_chains;
+    v12.shader_output_viewport_index = present(p.viewport_layer);
+    v12.shader_output_layer = present(p.viewport_layer);
+    // No extension states it below 1.2.
+    v12.subgroup_broadcast_dynamic_id = avk::FALSE;
+}
+
+/// mapple: fold a 1.1 device's promoted property structures into `c.v11` and `c.v12`. A
+/// structure that was not chained is zeroed (the runtime's `pvr_floor::promoted_properties` reads
+/// the same). `framebufferIntegerColorSampleCounts`, which no extension reports, is the one
+/// sample Vulkan guarantees.
+fn fold_promoted_properties(c: &mut PropertyChain) {
+    let q = &c.promoted;
+    let v11 = &mut c.v11;
+    v11.subgroup_size = q.subgroup.subgroup_size;
+    v11.subgroup_supported_stages = q.subgroup.supported_stages;
+    v11.subgroup_supported_operations = q.subgroup.supported_operations;
+    v11.subgroup_quad_operations_in_all_stages = q.subgroup.quad_operations_in_all_stages;
+    v11.max_per_set_descriptors = q.maintenance3.max_per_set_descriptors;
+    v11.max_memory_allocation_size = q.maintenance3.max_memory_allocation_size;
+    v11.max_multiview_view_count = q.multiview.max_multiview_view_count;
+    v11.max_multiview_instance_index = q.multiview.max_multiview_instance_index;
+
+    let v12 = &mut c.v12;
+    v12.driver_id = q.driver.driver_id;
+    v12.driver_name = q.driver.driver_name;
+    v12.driver_info = q.driver.driver_info;
+    v12.conformance_version = q.driver.conformance_version;
+    let f = &q.float_controls;
+    v12.denorm_behavior_independence = f.denorm_behavior_independence;
+    v12.rounding_mode_independence = f.rounding_mode_independence;
+    v12.shader_signed_zero_inf_nan_preserve_float16 = f.shader_signed_zero_inf_nan_preserve_float16;
+    v12.shader_signed_zero_inf_nan_preserve_float32 = f.shader_signed_zero_inf_nan_preserve_float32;
+    v12.shader_signed_zero_inf_nan_preserve_float64 = f.shader_signed_zero_inf_nan_preserve_float64;
+    v12.shader_denorm_preserve_float16 = f.shader_denorm_preserve_float16;
+    v12.shader_denorm_preserve_float32 = f.shader_denorm_preserve_float32;
+    v12.shader_denorm_preserve_float64 = f.shader_denorm_preserve_float64;
+    v12.shader_denorm_flush_to_zero_float16 = f.shader_denorm_flush_to_zero_float16;
+    v12.shader_denorm_flush_to_zero_float32 = f.shader_denorm_flush_to_zero_float32;
+    v12.shader_denorm_flush_to_zero_float64 = f.shader_denorm_flush_to_zero_float64;
+    v12.shader_rounding_mode_rte_float16 = f.shader_rounding_mode_rte_float16;
+    v12.shader_rounding_mode_rte_float32 = f.shader_rounding_mode_rte_float32;
+    v12.shader_rounding_mode_rte_float64 = f.shader_rounding_mode_rte_float64;
+    v12.shader_rounding_mode_rtz_float16 = f.shader_rounding_mode_rtz_float16;
+    v12.shader_rounding_mode_rtz_float32 = f.shader_rounding_mode_rtz_float32;
+    v12.shader_rounding_mode_rtz_float64 = f.shader_rounding_mode_rtz_float64;
+    let i = &q.indexing;
+    v12.max_update_after_bind_descriptors_in_all_pools =
+        i.max_update_after_bind_descriptors_in_all_pools;
+    v12.shader_uniform_buffer_array_non_uniform_indexing_native =
+        i.shader_uniform_buffer_array_non_uniform_indexing_native;
+    v12.shader_sampled_image_array_non_uniform_indexing_native =
+        i.shader_sampled_image_array_non_uniform_indexing_native;
+    v12.shader_storage_buffer_array_non_uniform_indexing_native =
+        i.shader_storage_buffer_array_non_uniform_indexing_native;
+    v12.shader_storage_image_array_non_uniform_indexing_native =
+        i.shader_storage_image_array_non_uniform_indexing_native;
+    v12.shader_input_attachment_array_non_uniform_indexing_native =
+        i.shader_input_attachment_array_non_uniform_indexing_native;
+    v12.robust_buffer_access_update_after_bind = i.robust_buffer_access_update_after_bind;
+    v12.quad_divergent_implicit_lod = i.quad_divergent_implicit_lod;
+    v12.max_per_stage_descriptor_update_after_bind_samplers =
+        i.max_per_stage_descriptor_update_after_bind_samplers;
+    v12.max_per_stage_descriptor_update_after_bind_uniform_buffers =
+        i.max_per_stage_descriptor_update_after_bind_uniform_buffers;
+    v12.max_per_stage_descriptor_update_after_bind_storage_buffers =
+        i.max_per_stage_descriptor_update_after_bind_storage_buffers;
+    v12.max_per_stage_descriptor_update_after_bind_sampled_images =
+        i.max_per_stage_descriptor_update_after_bind_sampled_images;
+    v12.max_per_stage_descriptor_update_after_bind_storage_images =
+        i.max_per_stage_descriptor_update_after_bind_storage_images;
+    v12.max_per_stage_descriptor_update_after_bind_input_attachments =
+        i.max_per_stage_descriptor_update_after_bind_input_attachments;
+    v12.max_per_stage_update_after_bind_resources = i.max_per_stage_update_after_bind_resources;
+    v12.max_descriptor_set_update_after_bind_samplers =
+        i.max_descriptor_set_update_after_bind_samplers;
+    v12.max_descriptor_set_update_after_bind_uniform_buffers =
+        i.max_descriptor_set_update_after_bind_uniform_buffers;
+    v12.max_descriptor_set_update_after_bind_uniform_buffers_dynamic =
+        i.max_descriptor_set_update_after_bind_uniform_buffers_dynamic;
+    v12.max_descriptor_set_update_after_bind_storage_buffers =
+        i.max_descriptor_set_update_after_bind_storage_buffers;
+    v12.max_descriptor_set_update_after_bind_storage_buffers_dynamic =
+        i.max_descriptor_set_update_after_bind_storage_buffers_dynamic;
+    v12.max_descriptor_set_update_after_bind_sampled_images =
+        i.max_descriptor_set_update_after_bind_sampled_images;
+    v12.max_descriptor_set_update_after_bind_storage_images =
+        i.max_descriptor_set_update_after_bind_storage_images;
+    v12.max_descriptor_set_update_after_bind_input_attachments =
+        i.max_descriptor_set_update_after_bind_input_attachments;
+    v12.supported_depth_resolve_modes = q.resolve.supported_depth_resolve_modes;
+    v12.supported_stencil_resolve_modes = q.resolve.supported_stencil_resolve_modes;
+    v12.independent_resolve_none = q.resolve.independent_resolve_none;
+    v12.independent_resolve = q.resolve.independent_resolve;
+    v12.max_timeline_semaphore_value_difference =
+        q.timeline.max_timeline_semaphore_value_difference;
+    v12.filter_minmax_single_component_formats = q.minmax.filter_minmax_single_component_formats;
+    v12.filter_minmax_image_component_mapping = q.minmax.filter_minmax_image_component_mapping;
+    v12.framebuffer_integer_color_sample_counts = avk::SampleCountFlags::TYPE_1;
+}
 
 /// Which feature structures are chained on a device.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -526,16 +912,54 @@ impl FeatureChain {
     /// # Safety
     /// `pd` is a physical device of `instance`, and `chained` was built from an effective version
     /// (`min(instance, device)`) of at least 1.2.
+    /// mapple: with `promoted`, the device's effective version is 1.1: the 1.1 core per-feature
+    /// structures and each listed extension's structure are chained in place of
+    /// `Vulkan11Features`/`Vulkan12Features`, and folded into them ([`fold_promoted_features`]).
     unsafe fn query(
         instance: &ash::Instance,
         pd: avk::PhysicalDevice,
         chained: Chained,
+        promoted: Option<Promoted>,
     ) -> FeatureChain {
         let mut c = FeatureChain::default();
         let core = {
-            let mut f2 = avk::PhysicalDeviceFeatures2::default()
-                .push_next(&mut c.v11)
-                .push_next(&mut c.v12);
+            let mut f2 = avk::PhysicalDeviceFeatures2::default();
+            match promoted {
+                None => {
+                    f2 = f2.push_next(&mut c.v11).push_next(&mut c.v12);
+                }
+                Some(p) => {
+                    let q = &mut c.promoted;
+                    f2 = f2
+                        .push_next(&mut q.storage16)
+                        .push_next(&mut q.multiview)
+                        .push_next(&mut q.variable_pointers)
+                        .push_next(&mut q.ycbcr)
+                        .push_next(&mut q.draw_parameters);
+                    macro_rules! link_promoted {
+                        ($($field:ident),*) => {
+                            $(if p.$field {
+                                f2 = f2.push_next(&mut q.$field);
+                            })*
+                        };
+                    }
+                    link_promoted!(
+                        storage8,
+                        atomic_int64,
+                        float16_int8,
+                        indexing,
+                        scalar,
+                        imageless,
+                        ubo_std,
+                        subgroup_ext,
+                        separate_ds,
+                        query_reset,
+                        timeline,
+                        bda,
+                        memory_model
+                    );
+                }
+            }
             macro_rules! link {
                 ($($field:ident),*) => {
                     $(if chained.$field {
@@ -589,12 +1013,16 @@ impl FeatureChain {
                 generated_commands,
                 mesh_shader
             );
-            // SAFETY: the caller guarantees `pd` belongs to `instance` at version ≥ 1.2; every
-            // chained structure is exposed (`Chained::of`) and lives until the call returns.
+            // SAFETY: the caller guarantees `pd` belongs to `instance` at version ≥ 1.2, or at
+            // 1.1 with `promoted`; every chained structure is exposed (`Chained::of`,
+            // `Promoted::of`) and lives until the call returns.
             unsafe { instance.get_physical_device_features2(pd, &mut f2) };
             f2.features
         };
         c.core = core;
+        if let Some(p) = promoted {
+            fold_promoted_features(&mut c, p);
+        }
         c
     }
 }
@@ -856,6 +1284,9 @@ struct PropertyChain {
     generated_commands: GeneratedCommandsProperties,
     mesh_shader: avk::PhysicalDeviceMeshShaderPropertiesEXT<'static>,
     maintenance5: avk::PhysicalDeviceMaintenance5PropertiesKHR<'static>,
+    /// mapple: a Vulkan 1.1 device's 1.1 and 1.2 properties, read through their own structures
+    /// and folded into `v11` and `v12`.
+    promoted: PromotedProperties,
 }
 
 /// Which property structures are chained.
@@ -905,12 +1336,31 @@ impl PropertyChain {
         instance: &ash::Instance,
         pd: avk::PhysicalDevice,
         chained: PropertiesChained,
+        promoted: Option<Promoted>,
     ) -> PropertyChain {
         let mut c = PropertyChain::default();
         let core = {
-            let mut p2 = avk::PhysicalDeviceProperties2::default()
-                .push_next(&mut c.v11)
-                .push_next(&mut c.v12);
+            let mut p2 = avk::PhysicalDeviceProperties2::default();
+            match promoted {
+                None => {
+                    p2 = p2.push_next(&mut c.v11).push_next(&mut c.v12);
+                }
+                Some(p) => {
+                    let q = &mut c.promoted;
+                    p2 = p2
+                        .push_next(&mut q.subgroup)
+                        .push_next(&mut q.maintenance3)
+                        .push_next(&mut q.multiview);
+                    macro_rules! link_promoted {
+                        ($($field:ident),*) => {
+                            $(if p.$field {
+                                p2 = p2.push_next(&mut q.$field);
+                            })*
+                        };
+                    }
+                    link_promoted!(driver, float_controls, indexing, resolve, timeline, minmax);
+                }
+            }
             macro_rules! link {
                 ($($field:ident),*) => {
                     $(if chained.$field {
@@ -937,6 +1387,9 @@ impl PropertyChain {
             p2.properties
         };
         c.core = core;
+        if promoted.is_some() {
+            fold_promoted_properties(&mut c);
+        }
         c
     }
 }
@@ -963,15 +1416,47 @@ impl DeviceDescription {
     /// `instance_api_version` is at most the `apiVersion` `instance` was created with (a lower
     /// value is valid and only narrows the description; a higher one makes the chained core
     /// structures invalid usage).
+    ///
+    /// mapple: under the fork's lower floor (`METAL2VULKAN_FLOOR` = `vk11` or `vk11-force`, the
+    /// runtime's choice), an effective version of 1.1 is read through the promoted extensions
+    /// instead of refused, where the device lists `VK_KHR_spirv_1_4` ([`LowerFloor`]). Under
+    /// `vk11-force` any device is read as the PowerVR driver: version 1.1.170 and only the
+    /// extensions of [`PVR_DEVICE_EXTENSIONS`]. Without the variable nothing changes.
     pub unsafe fn query(
         instance: &ash::Instance,
         physical_device: avk::PhysicalDevice,
         instance_api_version: ApiVersion,
     ) -> Result<DeviceDescription, Error> {
+        // SAFETY: the caller's contract.
+        unsafe {
+            DeviceDescription::query_under(
+                instance,
+                physical_device,
+                instance_api_version,
+                LowerFloor::from_env(),
+            )
+        }
+    }
+
+    /// mapple: [`DeviceDescription::query`] under `floor`, which the tests name instead of the
+    /// environment.
+    ///
+    /// # Safety
+    /// As [`DeviceDescription::query`].
+    pub(crate) unsafe fn query_under(
+        instance: &ash::Instance,
+        physical_device: avk::PhysicalDevice,
+        instance_api_version: ApiVersion,
+        floor: LowerFloor,
+    ) -> Result<DeviceDescription, Error> {
         // SAFETY: the caller's contract (a Vulkan 1.0 entry point).
         let props = unsafe { instance.get_physical_device_properties(physical_device) };
-        let api = vk::ApiVersion::from_packed(props.api_version).min(instance_api_version);
-        if api < ApiVersion::V1_2 {
+        let device_api = match floor {
+            LowerFloor::Vk11Force => PVR_API_VERSION,
+            _ => props.api_version,
+        };
+        let api = vk::ApiVersion::from_packed(device_api).min(instance_api_version);
+        if api < ApiVersion::V1_2 && (floor == LowerFloor::Off || api < V1_1) {
             return Err(Unsupported::needs(
                 Feature::VulkanVersion,
                 Capability::ApiVersion(ApiVersion::V1_2),
@@ -985,23 +1470,57 @@ impl DeviceDescription {
                     detail: format!("vkEnumerateDeviceExtensionProperties failed: {e}"),
                 })
             })?;
-        let extensions: BTreeSet<String> = listed
+        let mut extensions: BTreeSet<String> = listed
             .iter()
             .filter_map(|e| e.extension_name_as_c_str().ok())
             .filter_map(|c| c.to_str().ok())
             .map(str::to_owned)
             .collect();
+        if floor == LowerFloor::Vk11Force {
+            extensions.retain(|e| PVR_DEVICE_EXTENSIONS.contains(&e.as_str()));
+        }
         let exposure = Exposure { api, extensions };
-
-        // SAFETY: the caller's contract; the chains follow `Chained::of`.
-        let features =
-            unsafe { FeatureChain::query(instance, physical_device, Chained::of(&exposure)) };
-        // SAFETY: as above.
-        let properties = unsafe {
-            PropertyChain::query(instance, physical_device, PropertiesChained::of(&exposure))
+        // mapple: an effective 1.1 is read through the promoted extensions, where the device can
+        // take the SPIR-V 1.4 this crate then writes; else refused as upstream refuses it.
+        let promoted = if api < ApiVersion::V1_2 {
+            if !exposure.ext(&[EXT_SPIRV_1_4]) {
+                return Err(Unsupported::needs(
+                    Feature::VulkanVersion,
+                    Capability::ApiVersion(ApiVersion::V1_2),
+                )
+                .into());
+            }
+            Some(Promoted::of(&exposure))
+        } else {
+            None
         };
 
-        let mut desc = DeviceDescription::new(api);
+        // SAFETY: the caller's contract; the chains follow `Chained::of` and `Promoted::of`.
+        let features = unsafe {
+            FeatureChain::query(instance, physical_device, Chained::of(&exposure), promoted)
+        };
+        // SAFETY: as above.
+        let properties = unsafe {
+            PropertyChain::query(
+                instance,
+                physical_device,
+                PropertiesChained::of(&exposure),
+                promoted,
+            )
+        };
+
+        // mapple: a 1.1 device read through its promoted extensions is described as 1.2, the
+        // translator's floor (`Device::from_queries` refuses below it), whose 1.2 features it
+        // lists only where their extensions gave them, and it takes SPIR-V 1.4. Formats are
+        // queried at its real version.
+        let mut desc = match promoted {
+            Some(_) => {
+                let mut d = DeviceDescription::new(ApiVersion::V1_2);
+                d.spirv_version = crate::device::SpirvVersion::V1_4;
+                d
+            }
+            None => DeviceDescription::new(api),
+        };
         desc.driver_version = props.driver_version;
         desc.vendor_id = props.vendor_id;
         desc.device_id = props.device_id;

@@ -2172,6 +2172,8 @@ fn heap_unreadable(cx: &mut SelectCx<'_>, image: ImageRef) -> bool {
 /// the members its storage array views through their storage choice's alias
 /// ([`heap_storage_conversions`]), by each member's key: its texel class index and whether its
 /// format is blue-first (`metal::format::red_blue_exchanged`), both of which its handle carries.
+/// Under the identity domains a key is instead the raw pixel format and `false`; the resource
+/// ID's texture word carries that format. Only an exact red-blue exchange is supported there.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HeapConversions {
     /// The keys of the members whose red and blue the access exchanges (`SwizzleBgra`,
@@ -2222,10 +2224,31 @@ pub(super) fn heap_storage_conversions(
     texel: TexelConv,
 ) -> HeapConversions {
     let mut out = HeapConversions::default();
-    if !tabled(cx, image)
-        || !matches!(texel, TexelConv::F32 | TexelConv::F16)
+    if !matches!(texel, TexelConv::F32 | TexelConv::F16)
         || shape.dim == ImageDim::Buffer
     {
+        return out;
+    }
+    if crate::lower::access::identity(cx.profile) {
+        // A statically declared storage choice already converts through `decl.class`.
+        if let ImageRef::Slot(index) = image {
+            if slot_of(cx, index).is_ok_and(|slot| cx.inputs.storage_images.contains_key(&slot.slot)) {
+                return out;
+            }
+        }
+        for &pf in crate::metal::PixelFormat::ALL {
+            let held = crate::metal::format::identity_storage_format(pf, cx.profile);
+            if held.is_some() && held != crate::metal::format::direct_format(pf) {
+                out.swap.push((pf.as_raw(), false));
+            }
+        }
+        if image.heap() && !out.swap.is_empty() {
+            cx.families.access.heap_red_blue = true;
+            cx.families.access.identity_storage_swaps = out.swap.iter().map(|key| key.0).collect();
+        }
+        return out;
+    }
+    if !tabled(cx, image) {
         return out;
     }
     for c in crate::bind::heap::storage_conversions(cx.profile) {

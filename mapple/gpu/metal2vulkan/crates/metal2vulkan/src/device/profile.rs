@@ -48,6 +48,39 @@ const SPIRV_VAL_RELAXATIONS: [(VkFeature, &str); 5] = [
     (VkFeature::Maintenance8, "--allow-offset-texture-operand"),
 ];
 
+/// mapple: the SPIR-V version a module is written in ([`DeviceDescription::spirv_version`],
+/// [`DeviceProfile::spirv_version`]). [`SpirvVersion::V1_5`], upstream's only version, is the
+/// default. [`SpirvVersion::V1_4`] is for a device that takes SPIR-V 1.4 at most (a Vulkan 1.1
+/// device with `VK_KHR_spirv_1_4`): the header says 1.4, each capability SPIR-V 1.5 made core is
+/// declared with its extension, and no 1.5-only form is written (`spirv::serialize`).
+///
+/// [`DeviceDescription::spirv_version`]: crate::device::DeviceDescription::spirv_version
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum SpirvVersion {
+    /// SPIR-V 1.4 (`VK_KHR_spirv_1_4`).
+    V1_4,
+    /// SPIR-V 1.5 (Vulkan 1.2).
+    #[default]
+    V1_5,
+}
+
+impl SpirvVersion {
+    /// The header's version word.
+    pub const fn word(self) -> u32 {
+        match self {
+            SpirvVersion::V1_4 => 0x0001_0400,
+            SpirvVersion::V1_5 => 0x0001_0500,
+        }
+    }
+
+    /// Whether this is the default, upstream's 1.5 (for `serde`'s `skip_serializing_if`).
+    pub fn is_default(&self) -> bool {
+        *self == SpirvVersion::V1_5
+    }
+}
+
 /// The normalized, translation-relevant device projection. Opaque; built only by
 /// `Device::from_queries`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,18 +96,38 @@ pub struct DeviceProfile {
     /// built, so the derivation belongs here; a clone carries the same fields and so the same
     /// fingerprint.
     fingerprint: Hash256,
+    /// mapple: the SPIR-V version modules are written in. Kept beside the fields, not among
+    /// them, so a 1.5 profile's fingerprint (the `Debug` text of the fields) is upstream's; a
+    /// 1.4 profile's fingerprint also hashes the version ([`fingerprint_of`]).
+    spirv_version: SpirvVersion,
 }
 
 impl DeviceProfile {
     /// The profile of `fields`, with its fingerprint derived (the only way to build one): the
     /// fingerprint is a function of the fields, so holding them together is what keeps it true of
     /// them. A test's edit goes through `edit`, which only the crate's tests build.
-    pub(crate) fn of(fields: ProfileFields) -> DeviceProfile {
-        let fingerprint = fingerprint_of(&fields);
+    /// mapple: modules of the profile are written in SPIR-V `spirv_version` (upstream's `of`
+    /// wrote 1.5 only).
+    pub(crate) fn of_version(fields: ProfileFields, spirv_version: SpirvVersion) -> DeviceProfile {
+        let fingerprint = fingerprint_of(&fields, spirv_version);
         DeviceProfile {
             fields,
             fingerprint,
+            spirv_version,
         }
+    }
+
+    /// mapple: the SPIR-V version every module compiled for this profile is written in.
+    pub fn spirv_version(&self) -> SpirvVersion {
+        self.spirv_version
+    }
+
+    /// mapple: this profile writing SPIR-V `v`, its fingerprint derived again (the crate's tests).
+    #[cfg(test)]
+    pub(crate) fn with_spirv_version(mut self, v: SpirvVersion) -> DeviceProfile {
+        self.spirv_version = v;
+        self.fingerprint = fingerprint_of(&self.fields, v);
+        self
     }
 
     /// Apply `change` to this profile's fields and derive its fingerprint again: the only way to
@@ -83,7 +136,7 @@ impl DeviceProfile {
     #[cfg(test)]
     pub(crate) fn edit<T>(&mut self, change: impl FnOnce(&mut ProfileFields) -> T) -> T {
         let answer = change(&mut self.fields);
-        self.fingerprint = fingerprint_of(&self.fields);
+        self.fingerprint = fingerprint_of(&self.fields, self.spirv_version);
         answer
     }
 
@@ -259,6 +312,10 @@ impl DeviceProfile {
         if own != "vulkan1.2" {
             target_envs.push(own);
         }
+        // mapple: a SPIR-V 1.4 module is checked as what such a device takes.
+        if self.spirv_version == SpirvVersion::V1_4 {
+            target_envs = vec!["vulkan1.1spv1.4"];
+        }
         let enabled = &self.fields.enabled.features;
         SpirvValidation {
             target_envs,
@@ -309,7 +366,7 @@ pub(crate) fn fingerprints_derived() -> u64 {
 /// The fingerprint of `fields` ([`DeviceProfile::fingerprint`]): the rendering streams into the
 /// hash, because a materialized rendering of a profile with a format table is tens of kilobytes
 /// that no input-scaled ledger charge accounts for.
-fn fingerprint_of(fields: &ProfileFields) -> Hash256 {
+fn fingerprint_of(fields: &ProfileFields, spirv_version: SpirvVersion) -> Hash256 {
     use sha2::{Digest, Sha256};
     use std::fmt::Write as _;
     struct Hashing(Sha256);
@@ -325,6 +382,10 @@ fn fingerprint_of(fields: &ProfileFields) -> Hash256 {
     // `Hashing` never fails, and `Debug` of these plain-data types only fails when the
     // writer does.
     let _ = write!(h, "{:?}", fields);
+    // mapple: upstream's hash for 1.5; a 1.4 profile shares no artifact with it.
+    if spirv_version != SpirvVersion::V1_5 {
+        let _ = write!(h, "\0spirv_version: {:?}", spirv_version);
+    }
     h.0.finalize().into()
 }
 

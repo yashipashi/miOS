@@ -74,6 +74,49 @@ mapple_toprgu_pa(void)
 	return pa;
 }
 
+/*
+ * Boot-arg mp_panicfb=N (seconds, 0/absent = off): after a panic has been printed, keep it on screen for N seconds,
+ * then restart into the bootloader's fastboot (START) instead of spinning forever, so a host can write the next test
+ * image without anyone holding Power + Volume Down. The mode goes where Android's "reboot bootloader" puts it: the
+ * watchdog's non-reset register 2 (devonn's stock DT: watchdog@1c007000 reboot-mode, offset 0x24, mask 0xf,
+ * mode-bootloader 3), then the watchdog's software reset. Called from debug.c just before panic_spin_forever().
+ */
+#define WDT_NONRST2             0x24
+#define WDT_NONRST2_BOOT_MASK   0xfu
+#define WDT_NONRST2_BOOTLOADER  3u
+
+extern "C" void mapple_panic_fastboot(void);
+
+static vm_offset_t gMapplePanicToprgu;          /* mapped in start(): no VM calls on the panic path */
+
+extern "C" void
+mapple_panic_fastboot(void)
+{
+	uint32_t secs = 0;
+	if (!PE_parse_boot_argn("mp_panicfb", &secs, sizeof(secs)) || secs == 0) {
+		return;
+	}
+	if (secs > 600) {
+		secs = 600;
+	}
+	vm_offset_t toprgu = gMapplePanicToprgu;
+	if (toprgu == 0) {
+		toprgu = ml_io_map((vm_offset_t)mapple_toprgu_pa(), 0x1000);       /* a panic before start(): best effort */
+	}
+	if (toprgu == 0) {
+		return;
+	}
+	for (uint32_t s = 0; s < secs; s++) {
+		IODelay(1000000);
+	}
+	volatile uint32_t *nonrst2 = (volatile uint32_t *)(toprgu + WDT_NONRST2);
+	*nonrst2 = (*nonrst2 & ~WDT_NONRST2_BOOT_MASK) | WDT_NONRST2_BOOTLOADER;
+	for (;;) {
+		*(volatile uint32_t *)(toprgu + WDT_SWRST) = WDT_SWRST_KEY;
+		IODelay(5000);
+	}
+}
+
 /* Boot-arg mp_poweroff: 0 power off restarts, 1 Android's power off; 0 on a safe boot. */
 static uint32_t gMapplePowerOff;
 
@@ -103,10 +146,34 @@ MapplePlatformExpert::haltRestart(unsigned int type)
 	return IODTPlatformExpert::haltRestart(type);
 }
 
+/*
+ * Boot-arg mp_autoreset=N (seconds, 0/absent = off): N seconds after the platform expert starts, restart through the
+ * watchdog whatever the boot is doing. With the bootloader's bootmode=fastboot UTAG that lands on START, so a test
+ * boot that neither panics nor finishes (a hung userland) still hands the phone back to the host.
+ */
+static uint32_t gMappleAutoReset;
+
+static void
+mapple_autoreset_thread(void *, wait_result_t)
+{
+	IOSleep((uint64_t)gMappleAutoReset * 1000);
+	printf("platform: mp_autoreset=%u: restarting\n", gMappleAutoReset);
+	vm_offset_t toprgu = ml_io_map((vm_offset_t)mapple_toprgu_pa(), 0x1000);
+	for (;;) {
+		*(volatile uint32_t *)(toprgu + WDT_SWRST) = WDT_SWRST_KEY;
+		IODelay(5000);
+	}
+}
+
+extern "C" const char *PE_mapple_dt_args(void);       /* pexpert/gen/bootargs.c */
+
 bool
 MapplePlatformExpert::start(IOService *provider)
 {
 	IOLog("starting device-tree platform expert\n");
+	if (PE_mapple_dt_args()[0] != '\0') {
+		IOLog("boot-args from the ADT (used where the command line has none): %s\n", PE_mapple_dt_args());
+	}
 	if (!IODTPlatformExpert::start(provider)) {
 		return false;
 	}
@@ -117,6 +184,18 @@ MapplePlatformExpert::start(IOService *provider)
 	(void)PE_parse_boot_argn("mp_poweroff", &gMapplePowerOff, sizeof(gMapplePowerOff));
 	if (record == 0) {
 		gMapplePowerOff = 0;
+	}
+	uint32_t panicfb = 0;
+	if (PE_parse_boot_argn("mp_panicfb", &panicfb, sizeof(panicfb)) && panicfb != 0) {
+		gMapplePanicToprgu = ml_io_map((vm_offset_t)mapple_toprgu_pa(), 0x1000);
+		IOLog("platform: mp_panicfb=%u: a panic restarts into fastboot after %u s\n", panicfb, panicfb);
+	}
+	if (PE_parse_boot_argn("mp_autoreset", &gMappleAutoReset, sizeof(gMappleAutoReset)) && gMappleAutoReset != 0) {
+		thread_t t;
+		if (kernel_thread_start(mapple_autoreset_thread, NULL, &t) == KERN_SUCCESS) {
+			thread_deallocate(t);
+			IOLog("platform: mp_autoreset=%u: a restart in %u s\n", gMappleAutoReset, gMappleAutoReset);
+		}
 	}
 	IOLog("platform: mp_poweroff=%u%s, watchdog at 0x%llx\n", gMapplePowerOff, record == 0 ? " (safe boot)" : "",
 	    (unsigned long long)mapple_toprgu_pa());

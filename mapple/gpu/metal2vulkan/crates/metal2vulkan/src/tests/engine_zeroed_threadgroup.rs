@@ -7,18 +7,18 @@
 //!   scheduling orders and in each of two threadgroups, and the module passes `spirv-val`.
 //! - The emulated-SIMD-group variant of the same kernel lowers under the zero form: its arena is
 //!   null-initialized and its exchange scratch, which the emulation writes before it reads, is not.
-//! - A profile without `shaderZeroInitializeWorkgroupMemory` refuses such a function through
-//!   `Device::from_queries` (`Unsupported{ZeroedThreadgroupMemory}`).
+//! - mapple: a profile without `shaderZeroInitializeWorkgroupMemory` zeroes it by stores before
+//!   the body (`lower::access::local::wrap_entry`), as SPIR-V 1.5 and 1.4.
 //!
 //! `llvm-as` assembles the kernels; without it the tests skip visibly.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::device::profile::DeviceProfile;
+use crate::device::profile::{DeviceProfile, SpirvVersion};
 use crate::device::requirements::VkFeature;
 use crate::device::{Device, DevicePolicy};
-use crate::error::{Error, Feature};
+
 use crate::lower::access::local::Home;
 use crate::lower::select::{LowerInputs, Plan};
 use crate::pipeline::interface::PushLoc;
@@ -316,28 +316,57 @@ fn the_emulated_variant_zeroes_its_arena_and_not_its_scratch() {
     }
 }
 
-/// A profile without `shaderZeroInitializeWorkgroupMemory` (the runtime's floor without it, a
-/// device below that floor) refuses a function that uses threadgroup memory through
-/// `from_queries`, typed.
+/// mapple: a profile without `shaderZeroInitializeWorkgroupMemory` (the runtime's floor without
+/// it, a device below that floor) zeroes threadgroup memory by stores: through `from_queries` no
+/// `Workgroup` variable has an initializer, the entry wrapper stores zero and meets a barrier
+/// before the body, and every word read before the program writes it reads zero, in both
+/// scheduling orders; the modules pass `spirv-val`, as SPIR-V 1.5 and as 1.4 (a Vulkan 1.1 device
+/// with `VK_KHR_spirv_1_4`).
 #[test]
-fn a_profile_without_zeroed_workgroup_memory_refuses_threadgroup_memory_through_from_queries() {
-    let Some(bc) = assemble("tg_unwritten", &unwritten(false)) else {
+fn a_profile_without_zeroed_workgroup_memory_zeroes_threadgroup_memory_by_stores() {
+    let Some(arena) = assemble("tg_unwritten", &unwritten(false)) else {
         return;
     };
-    let mut desc = description("runtime-floor").expect("description");
-    desc.features
-        .remove(&VkFeature::ShaderZeroInitializeWorkgroupMemory);
-    let prof = Device::from_queries(desc, DevicePolicy::RESIDENT_TABLES)
-        .expect("device")
-        .profile()
-        .clone();
-    assert!(!prof
-        .fields()
-        .enabled
-        .features
-        .contains(&VkFeature::ShaderZeroInitializeWorkgroupMemory));
-    match compile(&bc, "tg_unwritten", &prof) {
-        Err(Error::Unsupported(u)) => assert_eq!(u.feature, Feature::ZeroedThreadgroupMemory),
-        other => panic!("{other:?}"),
+    let Some(typed) = assemble("tg_typed", TYPED) else {
+        return;
+    };
+    for version in [SpirvVersion::V1_5, SpirvVersion::V1_4] {
+        let mut desc = description("runtime-floor").expect("description");
+        desc.features
+            .remove(&VkFeature::ShaderZeroInitializeWorkgroupMemory);
+        desc.spirv_version = version;
+        let prof = Device::from_queries(desc, DevicePolicy::RESIDENT_TABLES)
+            .expect("device")
+            .profile()
+            .clone();
+        assert_eq!(prof.spirv_version(), version);
+        assert!(!prof
+            .fields()
+            .enabled
+            .features
+            .contains(&VkFeature::ShaderZeroInitializeWorkgroupMemory));
+        for (bc, entry, words, spec) in [
+            (&arena, "tg_unwritten", 192, &REGION[..]),
+            (&typed, "tg_typed", 64, &[][..]),
+        ] {
+            let what = format!("{entry} as SPIR-V {version:?}");
+            let a = compile(bc, entry, &prof).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(a.module.words[1], version.word(), "{what}: header");
+            link_and_validate(&a, &prof).unwrap_or_else(|e| panic!("{what}: L3: {e}"));
+            let (plan, m) =
+                typed_module(bc, entry, &prof).unwrap_or_else(|e| panic!("{what}: {e}"));
+            let local = &plan.families.access.local;
+            assert!(local.zeroed && local.zero_by_stores, "{what}");
+            assert!(
+                workgroup_inits(&m).iter().all(|&(init, _)| !init),
+                "{what}: {:?}",
+                workgroup_inits(&m)
+            );
+            let res = resources(&plan, words, spec);
+            for order in [Order::Forward, Order::Reverse] {
+                let out = run_in(&m, &res, order).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                assert_eq!(out, vec![0; words], "{what}, {order:?}");
+            }
+        }
     }
 }

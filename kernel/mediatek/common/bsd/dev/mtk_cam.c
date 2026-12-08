@@ -35,6 +35,9 @@ extern size_t mt6781_cam_mclk_src(char *out, size_t len, bool *ok);
 extern size_t mt6781_cam_pin(int op, char *out, size_t len, bool *ok);
 void mtk_cam_start(void);                                                               /* MTKPwrap::start */
 void mtk_cam_link(const char *args, char *out, size_t outLen);                          /* bsd/dev/usb_link.c */
+extern bool mt6855_scp_detect(void);                                                    /* bsd/dev/mt6855_scp.c */
+extern void devonn_cam_start(uint32_t steps);                                           /* bsd/dev/devonn_cam.c */
+extern void devonn_cam_link(const char *args, char *out, size_t outLen);
 
 #define JN1_BUS         4
 #define JN1_ADDR        0x2d
@@ -271,6 +274,10 @@ mtk_cam_link(const char *args, char *out, size_t outLen)
 {
 	bool pwr;
 
+	if (mt6855_scp_detect()) {
+		devonn_cam_link(args, out, outLen);
+		return;
+	}
 	while (*args == ' ') {
 		args++;
 	}
@@ -315,6 +322,10 @@ mtk_cam_start(void)
 
 	(void)PE_parse_boot_argn("mp_bootrec", &record, sizeof(record));
 	(void)PE_parse_boot_argn("mp_cam_steps", &steps, sizeof(steps));
+	if (mt6855_scp_detect()) {
+		devonn_cam_start(steps);        /* devonn boots with mp_bootrec=0 every time: not a safe boot there */
+		return;
+	}
 	if (record == 0) {
 		steps = 0;
 	}

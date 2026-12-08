@@ -239,7 +239,7 @@ impl Device {
         let holds = |bit: vk::ImageUsageFlags| {
             let feature = match bit {
                 vk::ImageUsageFlags::SAMPLED => vk::FormatFeatureFlags::SAMPLED_IMAGE,
-                vk::ImageUsageFlags::COLOR_ATTACHMENT => vk::FormatFeatureFlags::COLOR_ATTACHMENT,
+                vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::INPUT_ATTACHMENT => vk::FormatFeatureFlags::COLOR_ATTACHMENT,
                 vk::ImageUsageFlags::TRANSFER_SRC => vk::FormatFeatureFlags::TRANSFER_SRC,
                 vk::ImageUsageFlags::TRANSFER_DST => vk::FormatFeatureFlags::TRANSFER_DST,
                 vk::ImageUsageFlags::STORAGE => vk::FormatFeatureFlags::STORAGE_IMAGE,
@@ -415,7 +415,7 @@ impl Device {
             format,
             view_formats: list,
             block: None,
-            d3d11: true,
+            external_family: Some(vk::QUEUE_FAMILY_EXTERNAL),
             linear_attachment: false,
         };
         self.surface_texture(d, plane.index, made, unit)

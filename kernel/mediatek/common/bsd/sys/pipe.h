@@ -179,6 +179,16 @@ __BEGIN_DECLS
 extern int pipe_stat(struct pipe *, void *, int);
 #ifdef BSD_KERNEL_PRIVATE
 extern uint64_t pipe_id(struct pipe *);
+extern int pipe_oneshot_create(int *fd, struct pipe **signal_end);
+extern void pipe_oneshot_signal(struct pipe *signal_end);
+struct pipe_oneshot_reservation;
+extern int pipe_oneshot_reserve(const void *owner, void *payload, void (*retain)(void *),
+    void (*release)(void *), int (*owner_ioctl)(void *, unsigned long, void *),
+    int *fd, struct pipe_oneshot_reservation **out, struct pipe **signal_end);
+extern void pipe_oneshot_publish(struct pipe_oneshot_reservation *);
+extern void pipe_oneshot_cancel(struct pipe_oneshot_reservation *);
+extern int pipe_oneshot_acquire(const void *owner, int fd, void **out);
+extern void pipe_oneshot_fail(struct pipe *writer);
 #endif
 __END_DECLS
 

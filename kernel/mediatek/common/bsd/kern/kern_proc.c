@@ -3073,6 +3073,20 @@ endofstring:
 #endif /* CONFIG_COREDUMP */
 
 /* Code Signing related routines */
+/*
+ * mapple: csops hands out a process's entitlements, blob, identity and team ID only while its signature is valid.
+ * With cs_enforcement_disable=1 a process stays alive when a page goes invalid (our GPU frontend's Android ELF
+ * loader maps pages that hold code and data RWX) and only loses CS_VALID; its main executable's signature, where
+ * those values come from, is unchanged. Refusing them then made every entitlement check other daemons run on it fail
+ * (sleepd: "not entitled (com.apple.private.sleepd)", SpringBoard retrying its check-in ~330 times a second, ~75% CPU
+ * on each side). Without system enforcement there is nothing for the check to protect, so it is skipped.
+ */
+static bool
+mapple_csops_signature_readable(proc_t pt)
+{
+	return (proc_getcsflags(pt) & (CS_VALID | CS_DEBUGGED)) != 0 || !cs_system_enforcement();
+}
+
 
 int
 csops(__unused proc_t p, struct csops_args *uap, __unused int32_t *retval)
@@ -3307,7 +3321,7 @@ csops_internal(pid_t pid, int ops, user_addr_t uaddr, user_size_t usersize, user
 		struct cs_blob* blob;
 
 		proc_lock(pt);
-		if ((proc_getcsflags(pt) & (CS_VALID | CS_DEBUGGED)) == 0) {
+		if (!mapple_csops_signature_readable(pt)) {
 			proc_unlock(pt);
 			error = EINVAL;
 			goto out;
@@ -3342,7 +3356,7 @@ csops_internal(pid_t pid, int ops, user_addr_t uaddr, user_size_t usersize, user
 		struct cs_blob* blob;
 
 		proc_lock(pt);
-		if ((proc_getcsflags(pt) & (CS_VALID | CS_DEBUGGED)) == 0) {
+		if (!mapple_csops_signature_readable(pt)) {
 			proc_unlock(pt);
 			error = EINVAL;
 			goto out;
@@ -3476,7 +3490,7 @@ csops_internal(pid_t pid, int ops, user_addr_t uaddr, user_size_t usersize, user
 		size_t length;
 
 		proc_lock(pt);
-		if ((proc_getcsflags(pt) & (CS_VALID | CS_DEBUGGED)) == 0) {
+		if (!mapple_csops_signature_readable(pt)) {
 			proc_unlock(pt);
 			error = EINVAL;
 			break;
@@ -3510,7 +3524,7 @@ csops_internal(pid_t pid, int ops, user_addr_t uaddr, user_size_t usersize, user
 		memset(fakeheader, 0, sizeof(fakeheader));
 
 		proc_lock(pt);
-		if ((proc_getcsflags(pt) & (CS_VALID | CS_DEBUGGED)) == 0) {
+		if (!mapple_csops_signature_readable(pt)) {
 			proc_unlock(pt);
 			error = EINVAL;
 			break;

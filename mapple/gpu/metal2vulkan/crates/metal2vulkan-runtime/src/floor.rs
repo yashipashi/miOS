@@ -51,7 +51,8 @@ pub const TIME_DOMAINS: [vk::TimeDomainKHR; 2] =
 /// address ([`Device::import_host_memory`](crate::Device::import_host_memory)), and a dma-buf
 /// (`Device::import_dma_buf`, on Unix) through the fd's, and the
 /// exports' ([`Device::new_exported_block`](crate::Device::new_exported_block)): the fd's and
-/// the dma-buf's again, an NT handle's, and the foreign queue family a dma-buf's ownership
+/// the dma-buf's again, an NT handle's, the Android hardware-buffer native-image import
+/// (`Device::import_android_hardware_buffer`), and the foreign queue family a dma-buf's ownership
 /// transfers name, and the DRM format modifier, through which a dma-buf's surface lies in place
 /// ([`Device::new_exported_surface`](crate::Device::new_exported_surface)), and
 /// `VK_NV_linear_color_attachment`, with its `linearColorAttachment` feature where the device
@@ -73,6 +74,7 @@ pub const OPTIONAL_EXTENSIONS: &[&CStr] = &[
     ash::khr::external_memory_fd::NAME,
     ash::ext::external_memory_dma_buf::NAME,
     ash::khr::external_memory_win32::NAME,
+    ash::android::external_memory_android_hardware_buffer::NAME,
     ash::ext::queue_family_foreign::NAME,
     ash::ext::image_drm_format_modifier::NAME,
     ash::nv::linear_color_attachment::NAME,
@@ -226,6 +228,19 @@ pub(crate) fn shader_extension(name: &CStr) -> Option<VkExtension> {
         Some(VkExtension::ExtCustomBorderColor)
     } else if name == ash::ext::external_memory_host::NAME {
         Some(VkExtension::ExtExternalMemoryHost)
+    // mapple: 1.3-promoted extensions a lower-floor (1.1/1.2) device enables for the features the floor reads
+    } else if name == ash::ext::image_robustness::NAME {
+        Some(VkExtension::ExtImageRobustness)
+    } else if name == ash::khr::synchronization2::NAME {
+        Some(VkExtension::KhrSynchronization2)
+    } else if name == ash::khr::push_descriptor::NAME {
+        Some(VkExtension::KhrPushDescriptor)
+    } else if name == ash::ext::shader_viewport_index_layer::NAME {
+        Some(VkExtension::ExtShaderViewportIndexLayer)
+    } else if name == ash::ext::_4444_formats::NAME {
+        Some(VkExtension::Ext4444Formats)
+    } else if name == ash::ext::provoking_vertex::NAME {
+        Some(VkExtension::ExtProvokingVertex)
     } else {
         None
     }
@@ -815,6 +830,12 @@ pub(crate) fn creation_extensions() -> impl Iterator<Item = &'static CStr> {
         .chain(BORDER_SWIZZLE_EXTENSIONS)
         .chain(BARYCENTRIC_EXTENSIONS)
         .chain(INDIRECT_COMMANDS)
+        // mapple: the lower floor's promoted extensions, only where it is chosen (upstream's set unchanged)
+        .chain(
+            (crate::pvr_floor::REQUIRED_PROMOTED.iter())
+                .chain(crate::pvr_floor::OPTIONAL_PROMOTED)
+                .filter(|_| crate::pvr_floor::chosen()),
+        )
         .copied()
 }
 
@@ -882,6 +903,9 @@ pub(crate) struct Queried {
     /// The generated commands' properties, read where the device lists
     /// `VK_EXT_device_generated_commands`.
     pub(crate) generated_commands: crate::dgc::DgcProperties,
+    /// mapple: `METAL2VULKAN_FLOOR=vk11` ([`crate::pvr_floor`]): a Vulkan 1.1 device with the 1.2/1.3 features
+    /// as extensions is read through those, and the items it lacks are taken as fallbacks.
+    pub(crate) lower_floor: bool,
 }
 
 /// One item of the floor that a device lacks.
@@ -929,6 +953,9 @@ pub enum Missing {
         /// The set.
         set: u32,
     },
+    /// mapple: an item the lower floor ([`crate::pvr_floor`]) takes as a fallback this fork does not
+    /// implement yet.
+    Fallback(&'static str),
 }
 
 impl fmt::Display for Missing {
@@ -951,6 +978,7 @@ impl fmt::Display for Missing {
             Missing::QueueFamily => f.write_str("a queue family with graphics and compute"),
             Missing::MemoryType { flags } => write!(f, "a memory type with {flags} for buffers"),
             Missing::TimeDomain(name) => write!(f, "the calibrateable time domain {name}"),
+                    Missing::Fallback(name) => write!(f, "{name} (a fallback of the lower floor this fork does not implement yet)"),
             Missing::SetLayout { set } => write!(
                 f,
                 "support for descriptor set {set}'s layout (vkGetDescriptorSetLayoutSupport)"
@@ -1025,6 +1053,9 @@ pub struct Capabilities {
     /// [`ATTACHMENT_READ_EXTENSIONS`]: a draw reads an attachment through the attachment feedback
     /// loop, the feedback layout its image moves to and the flag every render pipeline takes.
     pub feedback_loop: bool,
+    /// mapple: what the runtime does in place of floor items the device lacks, under the lower floor
+    /// ([`crate::pvr_floor`]); all false at the upstream floor.
+    pub fallbacks: crate::pvr_floor::Fallbacks,
     /// The features device creation enables: every one the floor requires, each of the optional,
     /// step-rate, min-LOD, fill-mode, alpha-to-one, quad-control, pixel-interlock, linear-attachment
     /// and fault-report ones the device reports, the attachment-read ones where
@@ -1067,6 +1098,7 @@ impl std::fmt::Debug for Capabilities {
             .field("texel_offset_operand", &self.texel_offset_operand)
             .field("attachment_reads", &self.attachment_reads)
             .field("feedback_loop", &self.feedback_loop)
+            .field("fallbacks", &self.fallbacks)
             .field("extensions", &self.extensions)
             .field("queue_family", &self.queue_family)
             .field("indirect_commands", &self.indirect_commands)
@@ -1136,8 +1168,17 @@ unsafe fn query(
             memory: vk::PhysicalDeviceMemoryProperties::default(),
             time_domains: Vec::new(),
             generated_commands: crate::dgc::DgcProperties::default(),
+            lower_floor: crate::pvr_floor::chosen(),
         };
-        if version < VERSION {
+        // mapple: a Vulkan 1.1 device is read through its extensions under the lower floor
+        let mut version = version;
+        let forced = crate::pvr_floor::forced();
+        if forced {
+            queried.version = vk::make_api_version(0, 1, 1, 170);
+            version = queried.version;
+        }
+        let promoted = version < VERSION;
+        if promoted && !(queried.lower_floor && version >= crate::pvr_floor::MIN_VERSION) {
             return queried;
         }
         // A device whose extensions cannot be listed offers none the floor can rely on.
@@ -1148,10 +1189,29 @@ unsafe fn query(
             .filter_map(|extension| extension.extension_name_as_c_str().ok())
             .map(CStr::to_owned)
             .collect();
+        if forced {
+            crate::pvr_floor::mask_as_pvr(&mut queried.version, &mut queried.extensions);
+            if let Some(caps) = crate::pvr_floor::Caps::from_env() {
+                // the dump's extensions replace the built-in list
+                let all = instance
+                    .enumerate_device_extension_properties(physical)
+                    .unwrap_or_default();
+                queried.extensions = all
+                    .iter()
+                    .filter_map(|e| e.extension_name_as_c_str().ok())
+                    .map(CStr::to_owned)
+                    .collect();
+                let mut none = Features::default();
+                crate::pvr_floor::mask_with_caps(caps, &mut queried.extensions, &mut none);
+            }
+        }
         let generated_listed =
             (queried.extensions.iter()).any(|name| name.as_c_str() == crate::dgc::NAME);
-        let mut properties =
-            vk::PhysicalDeviceProperties2::default().push_next(&mut queried.vulkan12);
+        let mut properties = vk::PhysicalDeviceProperties2::default();
+        // mapple: VkPhysicalDeviceVulkan12Properties exists from Vulkan 1.2 on
+        if version >= vk::API_VERSION_1_2 {
+            properties = properties.push_next(&mut queried.vulkan12);
+        }
         if generated_listed {
             properties = properties.push_next(&mut queried.generated_commands);
         }
@@ -1207,10 +1267,15 @@ unsafe fn query(
             maintenance5,
             maintenance8,
         } = &mut queried.features;
-        let mut features = vk::PhysicalDeviceFeatures2::default()
-            .push_next(&mut *vulkan11)
-            .push_next(&mut *vulkan12)
-            .push_next(&mut *vulkan13);
+        let mut features = vk::PhysicalDeviceFeatures2::default();
+        // mapple: the Vulkan 1.1/1.2/1.3 structures exist from 1.3 on (1.1 and 1.2 from 1.2); a lower-floor device
+        // has them filled from its extensions' structures below (pvr_floor::query_promoted)
+        if !promoted {
+            features = features
+                .push_next(&mut *vulkan11)
+                .push_next(&mut *vulkan12)
+                .push_next(&mut *vulkan13);
+        }
         if maximal_reconvergence_listed {
             features = features.push_next(&mut *maximal_reconvergence);
         }
@@ -1281,6 +1346,21 @@ unsafe fn query(
         maintenance5.p_next = std::ptr::null_mut();
         maintenance8.p_next = std::ptr::null_mut();
 
+        if promoted {
+            crate::pvr_floor::query_promoted(
+                instance,
+                physical,
+                &queried.extensions,
+                &mut queried.features,
+                &mut queried.vulkan12,
+            );
+            if forced {
+                if let Some(caps) = crate::pvr_floor::Caps::from_env() {
+                    let mut exts = queried.extensions.clone();
+                    crate::pvr_floor::mask_with_caps(caps, &mut exts, &mut queried.features);
+                }
+            }
+        }
         queried.families = instance.get_physical_device_queue_family_properties(physical);
         queried.memory = instance.get_physical_device_memory_properties(physical);
         // A device whose time domains cannot be listed calibrates none.
@@ -1295,12 +1375,21 @@ unsafe fn query(
 
 /// Decides from what [`query`] read.
 pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
-    if device.version < VERSION {
+    let lower = device.lower_floor && device.version >= crate::pvr_floor::MIN_VERSION;
+    if device.version < VERSION && !lower {
         return Err(BelowFloor {
             missing: vec![Missing::Version(device.version)],
         });
     }
     let mut missing = Vec::new();
+    if device.version < VERSION {
+        missing.push(Missing::Version(device.version));
+        for &extension in crate::pvr_floor::REQUIRED_PROMOTED {
+            if !(device.extensions.iter()).any(|name| name.as_c_str() == extension) {
+                missing.push(Missing::Extension(extension));
+            }
+        }
+    }
     for &extension in DEVICE_EXTENSIONS {
         if !device
             .extensions
@@ -1327,7 +1416,22 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
             });
         }
     }
+    let captured = (lower && crate::pvr_floor::forced())
+        .then(crate::pvr_floor::Caps::from_env)
+        .flatten();
+    let reported_limit = |name, value| {
+        captured.and_then(|caps| caps.value(name))
+            .map_or(value, |n| u32::try_from(n).unwrap_or(u32::MAX))
+    };
+    let max_threads = reported_limit("maxComputeWorkGroupInvocations", device.limits.max_compute_work_group_invocations);
     for (name, value, needed) in limits(device) {
+        let value = reported_limit(name, value);
+        // No axis of a valid nonempty workgroup can exceed its total thread count.
+        let needed = if lower && matches!(name, "maxComputeWorkGroupSize[0]" | "maxComputeWorkGroupSize[1]") {
+            needed.min(max_threads)
+        } else {
+            needed
+        };
         if value < needed {
             missing.push(Missing::Limit {
                 name,
@@ -1353,12 +1457,37 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
         Some(_) => {}
     }
     // Every memory type counts as one a buffer can use until the device answers.
-    if let Err(lacking) = choose(&device.memory, u32::MAX) {
+    if let Err(lacking) = choose(&device.memory, u32::MAX, lower && device.version < VERSION) {
         missing.extend(lacking);
     }
     for domain in TIME_DOMAINS {
         if !device.time_domains.contains(&domain) {
             missing.push(Missing::TimeDomain(time_domain_name(domain)));
+        }
+    }
+    // mapple: under the lower floor, items with a fallback leave `missing`; fallbacks not yet implemented go back
+    // in, named, so the device is refused with a reason instead of failing later
+    let mut fallbacks = crate::pvr_floor::Fallbacks::default();
+    if lower {
+        missing.retain(|item| !crate::pvr_floor::fallback_for(item, &mut fallbacks));
+        // the extended dynamic state 1 and 2 are core 1.3 commands without features: a device below 1.3 without
+        // both extensions takes pipeline variants
+        let listed_ext = |e: &CStr| (device.extensions.iter()).any(|name| name.as_c_str() == e);
+        if device.version < VERSION
+            && !(listed_ext(ash::ext::extended_dynamic_state::NAME) && listed_ext(ash::ext::extended_dynamic_state2::NAME))
+        {
+            fallbacks.pipeline_variants = true;
+        }
+        // SPIR-V 1.5 is Vulkan 1.2's; below it, 1.4 through VK_KHR_spirv_1_4 (REQUIRED_PROMOTED)
+        if device.version < vk::API_VERSION_1_2 {
+            fallbacks.spirv_1_4 = true;
+        }
+        missing.extend(fallbacks.pending().into_iter().map(Missing::Fallback));
+        // host tests only (METAL2VULKAN_FLOOR_ALLOW_PENDING=1): a host device standing in for the PowerVR one
+        // (MoltenVK) is short of items of its own; name them and go on
+        if crate::pvr_floor::allow_pending() && !missing.is_empty() {
+            eprintln!("metal2vulkan (mapple host test): ignoring floor items: {}", BelowFloor { missing: missing.clone() });
+            missing.clear();
         }
     }
     let Some((queue_family, _)) = family.filter(|_| missing.is_empty()) else {
@@ -1426,8 +1555,17 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
         attachment_reads,
         feedback_loop,
         features,
+        fallbacks,
         extensions: DEVICE_EXTENSIONS
             .iter()
+            // mapple: a lower-floor device enables the required extensions it lists, and the promoted ones
+            .filter(|&&extension| !lower || listed(extension))
+            .chain(crate::pvr_floor::REQUIRED_PROMOTED.iter().filter(|_| lower && device.version < VERSION))
+            .chain(
+                crate::pvr_floor::OPTIONAL_PROMOTED
+                    .iter()
+                    .filter(|&&extension| lower && device.version < VERSION && listed(extension)),
+            )
             .chain(
                 OPTIONAL_EXTENSIONS
                     .iter()
@@ -1497,21 +1635,18 @@ fn indirect_commands(device: &Queried, features: &mut Features) -> Option<Indire
 pub(crate) unsafe fn memory_types(
     device: &ash::Device,
     capabilities: &Capabilities,
-) -> Result<MemoryTypes, BelowFloor> {
+) -> Result<(MemoryTypes, u64), crate::Error> {
     let buffer = vk::BufferCreateInfo::default()
-        .size(65_536)
+        .size(crate::memory::GRANULE)
         .usage(BUFFER_USAGE)
         .sharing_mode(vk::SharingMode::EXCLUSIVE);
-    let question = vk::DeviceBufferMemoryRequirements::default().create_info(&buffer);
-    let mut answer = vk::MemoryRequirements2::default();
-    // SAFETY: the caller's contract; `BUFFER_USAGE`'s device addresses need
-    // `bufferDeviceAddress`, which the floor requires and `capabilities.features` enables.
-    unsafe { device.get_device_buffer_memory_requirements(&question, &mut answer) };
-    choose(
+    let needs = crate::memory::buffer_requirements(device, &buffer, capabilities.fallbacks.no_maintenance4)?;
+    let types = choose(
         &capabilities.memory,
-        answer.memory_requirements.memory_type_bits,
-    )
-    .map_err(|missing| BelowFloor { missing })
+        needs.memory_type_bits,
+        capabilities.fallbacks.promoted_commands,
+    ).map_err(|missing| crate::Error::BelowFloor(BelowFloor { missing }))?;
+    Ok((types, needs.alignment))
 }
 
 /// For each of [`MemoryTypes`], the first memory type with its flags whose bit is set in `usable`,
@@ -1519,6 +1654,7 @@ pub(crate) unsafe fn memory_types(
 pub(crate) fn choose(
     memory: &vk::PhysicalDeviceMemoryProperties,
     usable: u32,
+    allow_uncached: bool,
 ) -> Result<MemoryTypes, Vec<Missing>> {
     let first = |flags: vk::MemoryPropertyFlags| {
         (0u32..)
@@ -1526,11 +1662,11 @@ pub(crate) fn choose(
             .find(|(index, kind)| usable & (1 << index) != 0 && kind.property_flags.contains(flags))
             .map(|(index, _)| index)
     };
-    match (
-        first(PRIVATE_MEMORY),
-        first(SHARED_MEMORY),
-        first(RING_MEMORY),
-    ) {
+    // HOST_CACHED affects CPU speed. HOST_COHERENT is the visibility guarantee used
+    // by Shared buffers. Prefer cached memory on every device where it is available.
+    let coherent = SHARED_MEMORY & !vk::MemoryPropertyFlags::HOST_CACHED;
+    let shared = first(SHARED_MEMORY).or_else(|| allow_uncached.then(|| first(coherent)).flatten());
+    match (first(PRIVATE_MEMORY), shared, first(RING_MEMORY)) {
         (Some(private), Some(shared), Some(ring)) => Ok(MemoryTypes {
             private,
             shared,
@@ -1540,7 +1676,7 @@ pub(crate) fn choose(
         // refused for it.
         (private, shared, ring) => Err([
             (private, PRIVATE_MEMORY),
-            (shared, SHARED_MEMORY),
+            (shared, if allow_uncached { coherent } else { SHARED_MEMORY }),
             (ring, RING_MEMORY),
         ]
         .into_iter()

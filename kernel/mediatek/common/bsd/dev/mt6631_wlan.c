@@ -116,6 +116,8 @@ static struct {
 	bool        link;
 	uint8_t     logged[64];         /* unknown request types already logged (bit per type < 512) */
 	uint32_t    gets, sets, unknown;
+	uint32_t    lastReason;         /* 802.11 reason of the last link loss (GET DEAUTH) */
+	uint8_t     lastBssid[6];
 } wn;
 
 static void
@@ -257,6 +259,12 @@ mt6631_wlan_link(bool up, uint32_t reason)
 		return;
 	}
 	wn.link = false;
+	wn.lastReason = reason;
+	{
+		struct vwl_status s;
+		mt6631_wifi_get_status(&s);
+		memcpy(wn.lastBssid, s.bssid, 6);
+	}
 	if (wn.ifp != NULL) {
 		dlil_post_msg(wn.ifp, KEV_DL_SUBCLASS, KEV_DL_LINK_OFF, NULL, 0, FALSE);
 	}
@@ -416,6 +424,62 @@ wn_get(struct apple80211req *req)
 		req->req_val = 1;                               /* STA */
 		req->req_len = 0;
 		return 0;
+	/*
+	 * Cheap answers to what wifid asks after every join (logged as unsupported until 25 Nov). The ones it asks with
+	 * req_len 0 are answered in req_val, as IOC_STATE; the 12-byte ones as {version 1, value, value}.
+	 */
+	case IOC_POWERSAVE:                                     /* APPLE80211_POWERSAVE_MODE: 0 disabled, 1 802.11 */
+		req->req_val = s.ps ? 1 : 0;
+		req->req_len = 0;
+		return 0;
+	case IOC_INT_MIT:                                       /* interrupt mitigation: off */
+		req->req_val = 0;
+		req->req_len = 0;
+		return 0;
+	case IOC_RATE:                                          /* Mbit/s */
+		if (!assoc) {
+			return ENXIO;
+		}
+		req->req_val = s.rate;
+		req->req_len = 0;
+		return 0;
+	case IOC_MCS:                                           /* HT MCS index of the current rate */
+		if (!assoc || s.mcs == 0xff) {
+			return ENXIO;
+		}
+		req->req_val = s.mcs;
+		req->req_len = 0;
+		return 0;
+	case IOC_PROTMODE:                                      /* apple80211_protmode_data: off, threshold 0 */
+		if (req->req_len < 12) {
+			break;
+		}
+		w[0] = 1;
+		return wn_out(req, b, 12);
+	case IOC_PHY_MODE:                                      /* apple80211_phymode_data: supported, active */
+		if (req->req_len < 12) {
+			break;
+		}
+		w[0] = 1;
+		w[1] = 0x2 | 0x4 | 0x8 | 0x10;                  /* 11a, 11b, 11g, 11n */
+		w[2] = !assoc ? 0 : s.ht ? 0x10 : s.ch > 14 ? 0x2 : 0x8;
+		return wn_out(req, b, 12);
+	case IOC_COUNTRY_CODE:                                  /* 3 bytes (the version word is not in req_data) */
+		if (req->req_len < 3) {
+			break;
+		}
+		b[0] = (uint8_t)(s.cc[0] >= 'A' && s.cc[0] <= 'Z' ? s.cc[0] : 'U');
+		b[1] = (uint8_t)(s.cc[1] >= 'A' && s.cc[1] <= 'Z' ? s.cc[1] : 'S');
+		b[2] = 0;
+		return wn_out(req, b, 3);
+	case IOC_DEAUTH:                                        /* apple80211_deauth_data: version, reason, address */
+		if (req->req_len < 16) {
+			break;
+		}
+		w[0] = 1;
+		w[1] = wn.lastReason;
+		memcpy(b + 8, wn.lastBssid, 6);
+		return wn_out(req, b, 16);
 	case IOC_ASSOCIATE_RESULT:
 		req->req_val = s.result;
 		req->req_len = 0;
@@ -514,9 +578,10 @@ wn_get(struct apple80211req *req)
 		return err;
 	}
 	default:
-		wn_log_once(false, req->req_type, req->req_len);
-		return EOPNOTSUPP;
+		break;
 	}
+	wn_log_once(false, req->req_type, req->req_len);
+	return EOPNOTSUPP;
 }
 
 /* ---- Apple80211 SET ---- */

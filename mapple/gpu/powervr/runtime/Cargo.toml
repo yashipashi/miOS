@@ -1,0 +1,15 @@
+[package]
+name = "mapple-pvr-runtime"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "GPL-3.0-or-later"
+
+[dependencies]
+metal2vulkan-runtime = { path = "../../metal2vulkan/crates/metal2vulkan-runtime" }
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[profile.release]
+strip = "none"

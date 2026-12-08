@@ -167,6 +167,16 @@ pub(crate) struct Calibration {
 impl Calibration {
     /// Reads the two clocks in one call, or None where the call fails.
     pub(crate) fn read(core: &Core) -> Option<Calibration> {
+        if core.fallbacks.untimed_queue {
+            return None;
+        }
+        if core.fallbacks.host_timestamps {
+            // mapple (P7): no VK_EXT_calibrated_timestamps. The calibration starts at tick 0 = now, and
+            // [`Calibration::place`] moves it earlier to the first completion the host sees, so GPU times are
+            // anchored to completions (ordered and spaced by the GPU's own ticks, offset bounded by completion
+            // latency) instead of read together with the host clock.
+            return Some(Calibration { tick: 0, host: host_time() });
+        }
         let infos = [
             vk::CalibratedTimestampInfoKHR::default().time_domain(vk::TimeDomainKHR::DEVICE),
             vk::CalibratedTimestampInfoKHR::default().time_domain(HOST_DOMAIN),
@@ -340,9 +350,9 @@ struct PoolsState {
 }
 
 impl StampPools {
-    pub(crate) fn new() -> StampPools {
+    pub(crate) fn new(supported: bool) -> StampPools {
         StampPools {
-            state: Mutex::new(PoolsState::default()),
+            state: Mutex::new(PoolsState { refused: !supported, ..PoolsState::default() }),
         }
     }
 

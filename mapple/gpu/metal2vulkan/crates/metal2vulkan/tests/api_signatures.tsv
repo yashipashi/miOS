@@ -656,6 +656,7 @@ enum	metal2vulkan::device::PointerDomain	#[cfg_attr(feature = "serde", derive(se
 enum	metal2vulkan::device::ResolveMode	#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)] #[non_exhaustive] pub enum ResolveMode
 enum	metal2vulkan::device::SimdClass	#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] #[non_exhaustive] pub enum SimdClass
 enum	metal2vulkan::device::SpirvExtension	#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)] #[non_exhaustive] pub enum SpirvExtension
+enum	metal2vulkan::device::SpirvVersion	#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))] #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)] #[non_exhaustive] pub enum SpirvVersion
 enum	metal2vulkan::device::StageCreateFlag	#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)] #[non_exhaustive] pub enum StageCreateFlag
 enum	metal2vulkan::device::SubgroupOp	#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)] #[non_exhaustive] pub enum SubgroupOp
 enum	metal2vulkan::device::Tier	#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] #[non_exhaustive] pub enum Tier
@@ -1990,6 +1991,7 @@ field	metal2vulkan::device::DeviceDescription.generated_commands	pub generated_c
 field	metal2vulkan::device::DeviceDescription.khr_format_feature_flags2	pub khr_format_feature_flags2: bool
 field	metal2vulkan::device::DeviceDescription.limits	pub limits: Limits
 field	metal2vulkan::device::DeviceDescription.rgba4_opaque_black_swizzled	pub rgba4_opaque_black_swizzled: bool
+field	metal2vulkan::device::DeviceDescription.spirv_version	pub spirv_version: SpirvVersion
 field	metal2vulkan::device::DeviceDescription.subgroup	pub subgroup: SubgroupProperties
 field	metal2vulkan::device::DeviceDescription.vendor_id	pub vendor_id: u32
 field	metal2vulkan::device::DevicePolicy.handle_domain	pub handle_domain: HandleDomain
@@ -6314,6 +6316,7 @@ method	metal2vulkan::device::DeviceProfile::push_window	pub fn push_window(&self
 method	metal2vulkan::device::DeviceProfile::simd_tier	pub fn simd_tier(&self, class: &SimdClass, stage: Stage) -> Result<Tier, Unsupported>
 method	metal2vulkan::device::DeviceProfile::specialized_entry	pub fn specialized_entry(&self, d: &EntryDescriptor<'_>, inputs: &LoweringInputs, budget: &Budget) -> Result<Entry, Error>
 method	metal2vulkan::device::DeviceProfile::spirv_validation	pub fn spirv_validation(&self) -> SpirvValidation
+method	metal2vulkan::device::DeviceProfile::spirv_version	pub fn spirv_version(&self) -> SpirvVersion
 method	metal2vulkan::device::DeviceProfile::subgroups	pub fn subgroups(&self) -> &SubgroupModel
 method	metal2vulkan::device::DeviceProfile::supports_format	pub fn supports_format(&self, format: vk::Format, usage: FormatUsage) -> bool
 method	metal2vulkan::device::DeviceProfile::union_requirements	pub fn union_requirements(&self, a: &Requirements, b: &Requirements) -> Requirements
@@ -6340,6 +6343,8 @@ method	metal2vulkan::device::OpBits::union	pub const fn union(self, other: OpBit
 method	metal2vulkan::device::ResolveMode::flag	pub fn flag(self) -> vk::ResolveModeFlags
 method	metal2vulkan::device::SpirvCapability::as_raw	pub const fn as_raw(self) -> u32
 method	metal2vulkan::device::SpirvCapability::from_raw	pub const fn from_raw(raw: u32) -> SpirvCapability
+method	metal2vulkan::device::SpirvVersion::is_default	pub fn is_default(&self) -> bool
+method	metal2vulkan::device::SpirvVersion::word	pub const fn word(self) -> u32
 method	metal2vulkan::device::StageSubgroup::fits	pub fn fits(&self, s: u32) -> bool
 method	metal2vulkan::device::SubgroupModel::pinnable_sizes	pub fn pinnable_sizes(&self) -> SubgroupSizes
 method	metal2vulkan::device::SubgroupModel::quad_instructions	pub fn quad_instructions(&self, stage: Stage) -> bool
@@ -8940,6 +8945,7 @@ variant	metal2vulkan::device::SpirvExtension::ExtShaderAtomicFloatMinMax	ExtShad
 variant	metal2vulkan::device::SpirvExtension::ExtShaderImageInt64	ExtShaderImageInt64
 variant	metal2vulkan::device::SpirvExtension::ExtShaderStencilExport	ExtShaderStencilExport
 variant	metal2vulkan::device::SpirvExtension::ExtShaderViewportIndexLayer	ExtShaderViewportIndexLayer
+variant	metal2vulkan::device::SpirvExtension::Khr8bitStorage	Khr8bitStorage
 variant	metal2vulkan::device::SpirvExtension::KhrComputeShaderDerivatives	KhrComputeShaderDerivatives
 variant	metal2vulkan::device::SpirvExtension::KhrFloatControls	KhrFloatControls
 variant	metal2vulkan::device::SpirvExtension::KhrFma	KhrFma
@@ -8955,6 +8961,8 @@ variant	metal2vulkan::device::SpirvExtension::KhrSubgroupUniformControlFlow	KhrS
 variant	metal2vulkan::device::SpirvExtension::KhrTerminateInvocation	KhrTerminateInvocation
 variant	metal2vulkan::device::SpirvExtension::KhrVulkanMemoryModel	KhrVulkanMemoryModel
 variant	metal2vulkan::device::SpirvExtension::KhrWorkgroupMemoryExplicitLayout	KhrWorkgroupMemoryExplicitLayout
+variant	metal2vulkan::device::SpirvVersion::V1_4	V1_4
+variant	metal2vulkan::device::SpirvVersion::V1_5	V1_5
 variant	metal2vulkan::device::StageCreateFlag::AllowVaryingSubgroupSize	AllowVaryingSubgroupSize
 variant	metal2vulkan::device::StageCreateFlag::RequireFullSubgroups	RequireFullSubgroups
 variant	metal2vulkan::device::SubgroupOp::Arithmetic	Arithmetic

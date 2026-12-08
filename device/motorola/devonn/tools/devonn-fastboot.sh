@@ -121,7 +121,7 @@ root)
 	[ -f "$img" ] || die "no $img"
 	[ "${I_KNOW_USERDATA_IS_ERASED:-0}" = 1 ] ||
 		die "root replaces all of userdata (now: the earlier test roots). Set I_KNOW_USERDATA_IS_ERASED=1 to go on"
-	head -c 4 "$img" | od -An -tx1 | grep -q '3a ff 26 ed' || die "$img is not an Android sparse image (mka rootsparse)"
+	[ "$(head -c 4 "$img" | xxd -p)" = 3aff26ed ] || die "$img is not an Android sparse image (mka rootsparse)"
 	preflight
 	run root-write flash userdata "$img"
 	printf '{"time_utc": "%s", "root_sha256": "%s", "userdata_written": true}\n' "$(now)" "$(sha "$img")" > "$EV/state.json"

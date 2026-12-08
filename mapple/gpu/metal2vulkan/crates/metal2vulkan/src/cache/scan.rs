@@ -5,7 +5,7 @@
 //! serialization. The scan is the cheap structural floor under that trust, one
 //! pass over the words:
 //!
-//! - the header: SPIR-V magic, the version every profile emits (1.5), a nonzero id bound no
+//! - the header: SPIR-V magic, a version a profile emits (1.5; mapple: or 1.4), a nonzero id bound no
 //!   larger than the instruction count allows, and a zero schema word;
 //! - every instruction's word count is nonzero and stays inside the module;
 //! - (relocatable modules) every relocation, in strictly increasing word order, is the literal
@@ -15,7 +15,7 @@
 use crate::spv::{Decoration, Op};
 
 use crate::pipeline::sym::Symbol;
-use crate::spirv::serialize::{RelocatableModule, SPIRV_VERSION};
+use crate::spirv::serialize::{RelocatableModule, SPIRV_VERSIONS};
 
 use super::codec::Malformed;
 
@@ -29,7 +29,10 @@ fn walk(
     mut each: impl FnMut(usize, usize) -> Result<(), Malformed>,
 ) -> Result<(), Malformed> {
     let header = words.get(..HEADER_WORDS).ok_or(Malformed)?;
-    if header[0] != crate::spv::MAGIC_NUMBER || header[1] != SPIRV_VERSION || header[4] != 0 {
+    if header[0] != crate::spv::MAGIC_NUMBER
+        || !SPIRV_VERSIONS.contains(&header[1])
+        || header[4] != 0
+    {
         return Err(Malformed);
     }
     let bound = header[3] as usize;

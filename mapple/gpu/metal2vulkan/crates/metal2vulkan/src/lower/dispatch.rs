@@ -649,6 +649,12 @@ pub fn plan_kernel(cx: &mut SelectCx<'_>, tier: Tier) -> Result<DispatchPlan, Er
             builtins.insert(b);
         }
     }
+    // mapple: so does the wrapper that zeroes threadgroup memory by stores.
+    if crate::lower::access::local::zeroes_by_stores(&cx.families.access.local) {
+        for b in crate::lower::access::local::ZERO_BUILTINS {
+            builtins.insert(b);
+        }
+    }
     // An object or mesh function's wrapper reads its thread and its threadgroup's threads.
     if crate::lower::mesh::wraps(&cx.families.mesh) {
         for b in crate::lower::mesh::BUILTINS {

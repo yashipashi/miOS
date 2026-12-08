@@ -10,8 +10,8 @@ turned the plain mkiosroot.sh output into the images that reach the home
 screen (image versions v8-v14 in NOTES.md):
 
   launchd.plist   _PanicOnCrash -> _PanicOnCrasX (a crashing daemon must not
-                  panic the system); CommCenter jobs removed (no baseband: it
-                  crash-loops and Setup blocks on its CoreTelephony XPC); bluetoothd
+                  panic the system); stock CommCenter job restored on baseband devices and
+                  removed elsewhere to keep Setup responsive; bluetoothd
                   too, unless DEVICE's device.conf has `bluetooth 1`; mediaserverd's
                   capture services (torch, capture source and session, viewfinder,
                   deferred container) to mapple-captured if the root has it, with
@@ -27,6 +27,10 @@ screen (image versions v8-v14 in NOTES.md):
                   installed; the other migrators in DataClassMigrators.disabled:
                   all of them take an hour and broke SpringBoard); no
                   LastSystemVersion, which datamigrator then records itself
+  bt audio        without `bluetooth 1`, BTAudioHALPlugin.driver goes to
+                  System/Library/Audio/Plug-Ins/HAL.disabled: with no bluetoothd it
+                  reconnects to it in a tight loop inside mediaserverd (~47% CPU) and
+                  makes launchd answer every try (~75% CPU)
   audio           VirtualAudio HAL plug-in disabled (mediaserverd crash); with
                   `audio 1` in DEVICE's device.conf it stays, and the audio
                   plug-in (mapple/userland audio/build.sh) goes beside it
@@ -51,6 +55,9 @@ import glob, os, plistlib, shutil, subprocess, sys
 
 BUILD, VERSION = '20H392', '16.7.16'
 MOBILE = 501
+
+
+WIRELESS = 25   # _wireless, CommCenter
 
 
 def load(path):
@@ -81,7 +88,7 @@ CAPTURE_SERVICES = ('com.apple.coremedia.flashlight', 'com.apple.coremedia.captu
                     'com.apple.coremedia.capture.deferred.containermanager.xpc')
 
 
-def launchd(root, bluetooth):
+def launchd(root, bluetooth, baseband=False):
     path = os.path.join(root, 'System/Library/xpc/launchd.plist')
     st = os.stat(path)
     plist = load(path)
@@ -91,11 +98,17 @@ def launchd(root, bluetooth):
         if '_PanicOnCrash' in job:
             job['_PanicOnCrasX'] = job.pop('_PanicOnCrash')
             renamed += 1
-    # no baseband; bluetoothd and fairplayd.H2 restart in a loop without Bluetooth and media support
+    # bluetoothd and fairplayd.H2 restart in a loop without Bluetooth and media support
     # lskdd: its daily activity never completes, launchd starts it again at once; wifip2pd: its sandbox check of the
     # caller fails, it exits and is asked again (no AWDL here): each about once a second
-    labels = ('com.apple.CommCenter', 'com.apple.fairplayd.H2', 'com.apple.lskdd', 'com.apple.wifip2pd') + \
+    labels = ('com.apple.fairplayd.H2', 'com.apple.lskdd', 'com.apple.wifip2pd') + \
         (() if bluetooth else ('com.apple.bluetoothd',))
+    if baseband:
+        key = '/System/Library/LaunchDaemons/com.apple.CommCenter.plist'
+        if key not in jobs:
+            jobs[key] = load(os.path.join(root, key.lstrip('/')))
+    else:
+        labels += ('com.apple.CommCenter',)
     removed = [k for k, j in jobs.items() if j.get('Label') in labels]
     for k in removed:
         del jobs[k]
@@ -168,6 +181,28 @@ def activation(root):
         '-DataMigrationCompleted': True, '-PreSydroDataMigrationCompleted': True,
     }, MOBILE, MOBILE, 0o600)
     print('data ark', d)
+    # CommCenter assigns no data context (Internet "context is not assigned") until the baseband activation
+    # ticket that mobileactivationd stores at activation is present ("isTicketAvailable ... source = kPlist").
+    # The virtual baseband (kernel QMI server) does not validate its contents.
+    import base64
+    prefs = os.path.join(root, 'private/var/wireless/Library/Preferences')
+    os.makedirs(prefs, exist_ok=True)
+    path = os.path.join(prefs, 'com.apple.commcenter.device_specific_nobackup.plist')
+    data = load(path) if os.path.exists(path) else {}
+    data['kPostponementTicket'] = {
+        'ActivationTicket': base64.b64encode(b'openmapple-virtual-baseband-ticket').decode()}
+    save(path, data, WIRELESS, WIRELESS, 0o600)
+    print('baseband activation ticket', path)
+
+
+def bt_audio(root, bluetooth):
+    hal = os.path.join(root, 'System/Library/Audio/Plug-Ins/HAL/BTAudioHALPlugin.driver')
+    off = os.path.join(root, 'System/Library/Audio/Plug-Ins/HAL.disabled/BTAudioHALPlugin.driver')
+    src, dst = (off, hal) if bluetooth else (hal, off)
+    if os.path.isdir(src) and not os.path.exists(dst):
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.move(src, dst)
+        print('BTAudioHALPlugin.driver', 'enabled again' if bluetooth else 'disabled (no bluetoothd)')
 
 
 def audio(root, plugin):
@@ -258,9 +293,10 @@ def main():
         sys.exit(__doc__)
     root = sys.argv[1]
     conf = device_conf(sys.argv[2]) if len(sys.argv) == 3 else {}
-    launchd(root, conf.get('bluetooth') == '1')
+    launchd(root, conf.get('bluetooth') == '1', conf.get('baseband') == 'mt6855')
     containers(root)
     activation(root)
+    bt_audio(root, conf.get('bluetooth') == '1')
     audio(root, conf.get('audio') == '1')
     migration(root)
     merge_pref(root, 'com.apple.springboard', {

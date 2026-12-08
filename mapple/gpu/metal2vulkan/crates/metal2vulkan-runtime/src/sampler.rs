@@ -459,6 +459,9 @@ impl Device {
     ///
     /// Err: [`Refusal::IndicesNotGranted`](crate::Refusal::IndicesNotGranted);
     /// [`Gap::CubicSampler`];
+    /// [`Error::Translation`] for `maxAnisotropy` above 1 without the device's
+    /// `samplerAnisotropy`: runtime sampler states do not select the translator's
+    /// anisotropic shader variant under the identity domains;
     /// [`Error::Translation`] where the translator makes no device sampler of the descriptor;
     /// [`Limit::DeviceSamplers`] past the device's `maxSamplerAllocationCount`; [`Error::Vulkan`]
     /// where `vkCreateSampler` fails.
@@ -471,6 +474,14 @@ impl Device {
             return Err(Error::Unsupported(Gap::CubicSampler));
         }
         let core = self.core();
+        if descriptor.max_anisotropy > 1 && !core.translator.profile().enabled().features.contains(&metal2vulkan::device::VkFeature::SamplerAnisotropy) {
+            use metal2vulkan::device::VkFeature;
+            use metal2vulkan::error::{Capability, Feature, Unsupported};
+            return Err(Error::translation(Unsupported::needs(
+                Feature::SamplerAnisotropy,
+                Capability::Feature(VkFeature::SamplerAnisotropy),
+            ).into()));
+        }
         let uses = uses_of(core, descriptor)?;
         let samplers = take_samplers(core, &uses)?;
         // SAFETY: each sampler is live while the state holds it.

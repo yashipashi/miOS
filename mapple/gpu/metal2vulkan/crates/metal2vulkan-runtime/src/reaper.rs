@@ -12,7 +12,7 @@
 //! (`crate::memory::Pool::release`).
 
 use crate::arrays::Owner;
-use crate::counters::Gauge;
+use crate::counters::{Counters, Gauge};
 use crate::device::{lock, Core};
 use crate::memory::Loose;
 use crate::submit::Held;
@@ -23,7 +23,12 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 
 /// The reaper's queue.
+#[derive(Clone)]
 pub(crate) struct Reaper {
+    queue: Arc<Queue>,
+}
+
+struct Queue {
     state: Mutex<State>,
     changed: Condvar,
 }
@@ -36,6 +41,7 @@ struct State {
 
 pub(crate) enum Job {
     Free(Free),
+    Native(Native),
     /// A released texture's image, of its bytes, which an upload held past the texture: the
     /// release is looked at under the work lock, which the texture's drop may run under
     /// ([`Work::release`](crate::submit::Work::release)). Nothing where the image is gone.
@@ -43,6 +49,41 @@ pub(crate) enum Job {
     /// The device's teardown, after its last handle dropped on the completion thread or the
     /// submit thread, in a handler or a listener.
     Teardown(Teardown),
+}
+
+/// Native render objects whose recorded uses have retired. A framebuffer keeps its pass until
+/// the actual driver free, including when both are evicted on the completion thread.
+pub(crate) enum Native {
+    Framebuffer(
+        vk::Framebuffer,
+        Arc<crate::render_pass::CachedPass>,
+        Counters,
+    ),
+    RenderPass(vk::RenderPass, Counters),
+    InputPool(vk::DescriptorPool, Counters),
+}
+
+impl Native {
+    fn free(self, device: &ash::Device) {
+        match self {
+            Self::Framebuffer(raw, pass, counters) => {
+                // SAFETY: every recorded use retired before this job was queued.
+                unsafe { device.destroy_framebuffer(raw, None) };
+                counters.fall(Gauge::Framebuffers);
+                drop(pass);
+            }
+            Self::RenderPass(raw, counters) => {
+                // SAFETY: its last framebuffer has been destroyed and recorded uses retired.
+                unsafe { device.destroy_render_pass(raw, None) };
+                counters.fall(Gauge::RenderPasses);
+            }
+            Self::InputPool(raw, counters) => {
+                // SAFETY: no pending command buffer uses a set from this pool.
+                unsafe { device.destroy_descriptor_pool(raw, None) };
+                counters.fall(Gauge::InputDescriptorPools);
+            }
+        }
+    }
 }
 
 /// A teardown the reaper runs.
@@ -109,41 +150,61 @@ pub(crate) enum Free {
 impl Reaper {
     pub(crate) fn new() -> Reaper {
         Reaper {
-            state: Mutex::new(State {
-                jobs: VecDeque::new(),
-                stop: false,
+            queue: Arc::new(Queue {
+                state: Mutex::new(State {
+                    jobs: VecDeque::new(),
+                    stop: false,
+                }),
+                changed: Condvar::new(),
             }),
-            changed: Condvar::new(),
         }
     }
 
     /// Queues a job. Once the reaper has ended, a free waits for the core's drop.
     pub(crate) fn give(&self, job: Job) {
-        lock(&self.state).jobs.push_back(job);
-        self.changed.notify_one();
+        lock(&self.queue.state).jobs.push_back(job);
+        self.queue.changed.notify_one();
     }
 
     /// Wakes the reaper: to see when to look at the pipeline cache, after the first creation since
     /// its last look, or to write a lowering handed to it (`cache::keep_translation`).
     pub(crate) fn poke(&self) {
-        let _state = lock(&self.state);
-        self.changed.notify_one();
+        let _state = lock(&self.queue.state);
+        self.queue.changed.notify_one();
     }
 
     /// Tells the reaper to end once its queue is empty.
     pub(crate) fn stop(&self) {
-        lock(&self.state).stop = true;
-        self.changed.notify_one();
+        lock(&self.queue.state).stop = true;
+        self.queue.changed.notify_one();
     }
 
     /// At the core's drop, the reaper having ended: frees what is left. No teardown is left: one
     /// holds blocks, and so the core.
     pub(crate) fn drain(&self, core: &Core) {
-        let jobs = std::mem::take(&mut lock(&self.state).jobs);
-        for job in jobs {
+        // Freeing a framebuffer can enqueue the last release of its pass. Drain those jobs too,
+        // with no queue lock held while a destructor runs.
+        loop {
+            let Some(job) = lock(&self.queue.state).jobs.pop_front() else {
+                break;
+            };
             match job {
                 Job::Free(object) => free(core, object),
+                Job::Native(object) => object.free(&core.device),
                 Job::Released(..) | Job::Teardown(_) => {}
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drain_native(&self, device: &ash::Device) {
+        loop {
+            let Some(job) = lock(&self.queue.state).jobs.pop_front() else {
+                break;
+            };
+            match job {
+                Job::Native(object) => object.free(device),
+                _ => panic!("native-object test queued another job kind"),
             }
         }
     }
@@ -206,6 +267,7 @@ pub(crate) fn free(core: &Core, object: Free) {
             // texture held it until it retired, and its elements of set 1 are null.
             unsafe {
                 for view in views.into_iter().flatten() {
+                    core.render_passes.forget_view(device, view);
                     device.destroy_image_view(view, None);
                 }
                 // A drawable's image is the consumer's swapchain's, which destroys it.
@@ -222,6 +284,7 @@ pub(crate) fn free(core: &Core, object: Free) {
             // until it retired, and its elements of set 1 are null.
             unsafe {
                 for view in views.into_iter().flatten() {
+                    core.render_passes.forget_view(device, view);
                     device.destroy_image_view(view, None);
                 }
             }
@@ -244,7 +307,10 @@ pub(crate) fn free(core: &Core, object: Free) {
         }
         // SAFETY: no pending work uses it: every command buffer that read through it held its
         // texture until it retired, and its element of set 1 is null or another texture's.
-        Free::ShadowView(view) => unsafe { device.destroy_image_view(view, None) },
+        Free::ShadowView(view) => unsafe {
+            core.render_passes.forget_view(device, view);
+            device.destroy_image_view(view, None);
+        },
         // SAFETY: no pending work reads the run: every command buffer that bound the texture held
         // it until it retired, and no resource ID reaches the run.
         Free::LevelElements(first) => unsafe {
@@ -254,6 +320,7 @@ pub(crate) fn free(core: &Core, object: Free) {
             // SAFETY: as above; the run's elements are null.
             unsafe {
                 for view in views {
+                    core.render_passes.forget_view(device, view);
                     device.destroy_image_view(view, None);
                 }
             }
@@ -267,6 +334,7 @@ pub(crate) fn free(core: &Core, object: Free) {
             // SAFETY: no pending work uses them: every command buffer whose pass resolved into
             // the image held its texture until it retired.
             unsafe {
+                core.render_passes.forget_view(device, view);
                 device.destroy_image_view(view, None);
                 device.destroy_image(image, None);
                 free_backing(core, backing);
@@ -279,6 +347,7 @@ pub(crate) fn free(core: &Core, object: Free) {
             // the texture held it until it retired.
             unsafe {
                 for &view in &views {
+                    core.render_passes.forget_view(device, view);
                     device.destroy_image_view(view, None);
                 }
             }
@@ -329,7 +398,7 @@ pub(crate) fn run(core: Arc<Core>) {
     let reaper = &core.reaper;
     loop {
         let next = {
-            let mut state = lock(&reaper.state);
+            let mut state = lock(&reaper.queue.state);
             loop {
                 if let Some(job) = state.jobs.pop_front() {
                     break Next::Job(job);
@@ -345,16 +414,19 @@ pub(crate) fn run(core: Arc<Core>) {
                 // lock, which this thread holds until it waits.
                 state = match core.caches.look_in(host_time()) {
                     Some(due) if due.is_zero() => break Next::Look,
-                    Some(due) => match reaper.changed.wait_timeout(state, due) {
+                    Some(due) => match reaper.queue.changed.wait_timeout(state, due) {
                         Ok((state, _)) => state,
                         Err(poisoned) => poisoned.into_inner().0,
                     },
-                    None => (reaper.changed.wait(state)).unwrap_or_else(PoisonError::into_inner),
+                    None => {
+                        (reaper.queue.changed.wait(state)).unwrap_or_else(PoisonError::into_inner)
+                    }
                 };
             }
         };
         match next {
             Next::Job(Job::Free(object)) => free(&core, object),
+            Next::Job(Job::Native(object)) => object.free(&core.device),
             Next::Job(Job::Released(image, bytes)) => {
                 if let Some(image) = image.upgrade() {
                     // Where this is the image's last holder, it goes here, after the work lock.

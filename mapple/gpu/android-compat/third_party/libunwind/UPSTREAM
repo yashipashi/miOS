@@ -1,0 +1,3 @@
+LLVM libunwind from llvm-project tag llvmorg-19.1.7 (Apache-2.0 WITH LLVM-exception, LICENSE.TXT).
+Unmodified. Built with -D_LIBUNWIND_HIDE_SYMBOLS into libandroid-compat to unwind ELF frames; ELF .eh_frame
+sections are supplied through __unw_add_find_dynamic_unwind_sections (shim/elf_unwind.c).

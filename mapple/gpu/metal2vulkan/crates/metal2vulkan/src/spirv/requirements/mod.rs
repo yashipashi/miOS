@@ -319,6 +319,68 @@ pub(crate) fn close_extensions(r: &mut Requirements) {
     }
 }
 
+/// mapple: the requirements `r` (a SPIR-V 1.5 module's) as a SPIR-V 1.4 module declares them.
+/// Each capability SPIR-V 1.5 made core is declared with the extension that introduced it:
+/// `SPV_EXT_descriptor_indexing`, `SPV_KHR_physical_storage_buffer`,
+/// `SPV_KHR_vulkan_memory_model` and `SPV_KHR_8bit_storage`; `ShaderLayer` and
+/// `ShaderViewportIndex` (1.5's own) are `ShaderViewportIndexLayerEXT` with
+/// `SPV_EXT_shader_viewport_index_layer`. The enumerants those capabilities enable
+/// (`PhysicalStorageBuffer64`, the `Vulkan` memory model, `NonUniform`, ...) have the same values
+/// under the extensions. 16-bit storage is core from SPIR-V 1.3. The Vulkan half is unchanged.
+pub fn for_spirv_1_4(r: &Requirements) -> Requirements {
+    const DESCRIPTOR_INDEXING: [Cap; 12] = [
+        Cap::ShaderNonUniform,
+        Cap::RuntimeDescriptorArray,
+        Cap::InputAttachmentArrayDynamicIndexing,
+        Cap::UniformTexelBufferArrayDynamicIndexing,
+        Cap::StorageTexelBufferArrayDynamicIndexing,
+        Cap::UniformBufferArrayNonUniformIndexing,
+        Cap::SampledImageArrayNonUniformIndexing,
+        Cap::StorageBufferArrayNonUniformIndexing,
+        Cap::StorageImageArrayNonUniformIndexing,
+        Cap::InputAttachmentArrayNonUniformIndexing,
+        Cap::UniformTexelBufferArrayNonUniformIndexing,
+        Cap::StorageTexelBufferArrayNonUniformIndexing,
+    ];
+    let by_extension: [(&[Cap], SpirvExtension); 4] = [
+        (&DESCRIPTOR_INDEXING, SpirvExtension::ExtDescriptorIndexing),
+        (
+            &[Cap::PhysicalStorageBufferAddresses],
+            SpirvExtension::KhrPhysicalStorageBuffer,
+        ),
+        (
+            &[Cap::VulkanMemoryModel, Cap::VulkanMemoryModelDeviceScope],
+            SpirvExtension::KhrVulkanMemoryModel,
+        ),
+        (
+            &[
+                Cap::StorageBuffer8BitAccess,
+                Cap::UniformAndStorageBuffer8BitAccess,
+                Cap::StoragePushConstant8,
+            ],
+            SpirvExtension::Khr8bitStorage,
+        ),
+    ];
+    let mut out = r.clone();
+    let has = |c: Cap| r.spirv_capabilities.contains(&SpirvCapability::of(c));
+    for (caps, e) in by_extension {
+        if caps.iter().any(|&c| has(c)) {
+            out.spirv_extensions.insert(e);
+        }
+    }
+    let layer = [Cap::ShaderLayer, Cap::ShaderViewportIndex];
+    if layer.iter().any(|&c| has(c)) {
+        for c in layer {
+            out.spirv_capabilities.remove(&SpirvCapability::of(c));
+        }
+        out.spirv_capabilities
+            .insert(SpirvCapability::of(Cap::ShaderViewportIndexLayerEXT));
+        out.spirv_extensions
+            .insert(SpirvExtension::ExtShaderViewportIndexLayer);
+    }
+    out
+}
+
 /// Whether a module with these requirements uses the Vulkan memory model: derived from the memory
 /// semantics and scopes it contains.
 pub fn uses_vulkan_memory_model(r: &Requirements) -> bool {
@@ -1426,6 +1488,7 @@ pub const ALL_SPIRV_EXTENSIONS: &[SpirvExtension] = &[
     SpirvExtension::KhrQuadControl,
     SpirvExtension::KhrPostDepthCoverage,
     SpirvExtension::ExtFloat8,
+    SpirvExtension::Khr8bitStorage,
 ];
 
 /// The `OpExtension` name of a SPIR-V extension.
@@ -1459,5 +1522,6 @@ pub fn spirv_extension_name(e: SpirvExtension) -> &'static str {
         SpirvExtension::KhrQuadControl => "SPV_KHR_quad_control",
         SpirvExtension::KhrPostDepthCoverage => "SPV_KHR_post_depth_coverage",
         SpirvExtension::ExtFloat8 => "SPV_EXT_float8",
+        SpirvExtension::Khr8bitStorage => "SPV_KHR_8bit_storage",
     }
 }

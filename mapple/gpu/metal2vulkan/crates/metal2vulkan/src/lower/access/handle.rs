@@ -847,6 +847,9 @@ fn lookup(
     // is the element of the set-1 arrays (`emit_identity_handle`, `emit_identity_sampler`), and no
     // table is searched.
     if super::identity(cx.profile) {
+        if matches!(table, Table::Handles) {
+            cx.families.access.identity_heap_loads += 1;
+        }
         return Ok(access);
     }
     let ids = if legal::holds_wide(cx.profile) {
@@ -874,6 +877,7 @@ const LOOKUP_CALL_WORDS: u32 = 24;
 
 /// The words of the handle-table and sampler-table searches a function's heap handle loads call,
 /// with the census name of the strategy that calls each: counted once per module, not per load.
+/// Identity handle metadata is inline; charge its conversion for every handle load.
 pub fn routine_words(plan: &AccessPlan) -> impl Iterator<Item = (&'static str, u64)> {
     let form = plan.lookup();
     let handles = plan.handle_table.map(move |ids| {
@@ -884,7 +888,11 @@ pub fn routine_words(plan: &AccessPlan) -> impl Iterator<Item = (&'static str, u
         let words = handles::lookup_routine_words(ids == HandleIds::U64, handles::Lookup::Entry);
         ("access.handle.sampler_lookup", u64::from(words))
     });
-    handles.into_iter().chain(samplers)
+    let identity = (!plan.identity_storage_swaps.is_empty()).then(|| {
+        let per_load = 64 + 12 * plan.identity_storage_swaps.len() as u64;
+        ("access.handle.lookup", per_load.saturating_mul(plan.identity_heap_loads))
+    });
+    handles.into_iter().chain(samplers).chain(identity)
 }
 
 /// How the handle-table search reads an entry's resource id: as one `u64` on a profile with
@@ -1059,15 +1067,38 @@ fn emit_identity_handle(
     let index = fb.binary(BinOp::BitwiseAnd, low, mask)?;
     let h = match cx.plan.families.access.lookup() {
         handles::Lookup::Element => index,
-        handles::Lookup::Flagged { alpha: true, .. } => {
+        handles::Lookup::Flagged { alpha, red_blue, class: false, unreadable: false } => {
             let word = fb.composite_extract(id, &[1])?;
-            let shift = handles::HANDLE_ALPHA_ONE.trailing_zeros()
-                - TextureWord::OUT_OF_BOUNDS_ALPHA_ONE.trailing_zeros();
-            let shift = k32(fb, shift)?;
-            let moved = fb.binary(BinOp::ShiftLeftLogical, word, shift)?;
-            let bit = k32(fb, handles::HANDLE_ALPHA_ONE)?;
-            let alpha = fb.binary(BinOp::BitwiseAnd, moved, bit)?;
-            fb.binary(BinOp::BitwiseOr, index, alpha)?
+            let mut handle = index;
+            if alpha {
+                let shift = handles::HANDLE_ALPHA_ONE.trailing_zeros()
+                    - TextureWord::OUT_OF_BOUNDS_ALPHA_ONE.trailing_zeros();
+                let shift = k32(fb, shift)?;
+                let moved = fb.binary(BinOp::ShiftLeftLogical, word, shift)?;
+                let bit = k32(fb, handles::HANDLE_ALPHA_ONE)?;
+                let alpha = fb.binary(BinOp::BitwiseAnd, moved, bit)?;
+                handle = fb.binary(BinOp::BitwiseOr, handle, alpha)?;
+            }
+            if red_blue {
+                let shift = k32(fb, TextureWord::PIXEL_FORMAT_SHIFT)?;
+                let format = fb.binary(BinOp::ShiftRightLogical, word, shift)?;
+                let mut among = None;
+                for &pf in &cx.plan.families.access.identity_storage_swaps {
+                    let pf = k32(fb, pf)?;
+                    let equal = fb.binary(BinOp::IEqual, format, pf)?;
+                    among = Some(match among {
+                        None => equal,
+                        Some(any) => fb.binary(BinOp::LogicalOr, any, equal)?,
+                    });
+                }
+                if let Some(is) = among {
+                    let flag = k32(fb, handles::HANDLE_RED_BLUE)?;
+                    let zero = k32(fb, 0)?;
+                    let flag = fb.select(is, flag, zero)?;
+                    handle = fb.binary(BinOp::BitwiseOr, handle, flag)?;
+                }
+            }
+            handle
         }
         other => {
             return Err(cx.fail(format!("an identity handle of the {other:?} form")));

@@ -534,6 +534,21 @@ impl Target {
         self.layout != self.attachment.home
     }
 
+    /// Its load replaces or discards every texel of a whole single-plane 2D
+    /// buffer texture. A smaller render area still needs the outside pixels.
+    pub(crate) fn discards_whole(&self, reach: [u32; 2]) -> bool {
+        let d = self.texture.descriptor();
+        self.load != vk::AttachmentLoadOp::LOAD
+            && d.texture_type == crate::TextureType::Type2D
+            && d.mipmap_level_count == 1
+            && d.array_length == 1
+            && d.sample_count == 1
+            && self.attachment.level == 0
+            && self.attachment.layer == 0
+            && self.attachment.layers == 1
+            && reach == [d.width, d.height]
+    }
+
     /// The colour the pass clears it to, as its rendering's load clears it: `None` for an
     /// attachment the pass loads or does not care for, and for the stencil attachment.
     pub(crate) fn clear_color(&self) -> Option<vk::ClearColorValue> {
@@ -545,26 +560,14 @@ impl Target {
         Some(unsafe { self.clear.color })
     }
 
-    /// Its `VkRenderingAttachmentInfo`; `resumed`, for a rendering the pass begins again, which
-    /// loads what the pass stored.
-    /// Where it resolves, the rendering resolves it as it ends, each time it begins.
-    pub(crate) fn info(&self, resumed: bool) -> vk::RenderingAttachmentInfo<'static> {
-        let info = vk::RenderingAttachmentInfo::default()
-            .image_view(self.attachment.view)
-            .image_layout(self.layout)
-            .load_op(match resumed {
-                true => vk::AttachmentLoadOp::LOAD,
-                false => self.load,
-            })
-            .store_op(self.store)
-            .clear_value(self.clear);
-        match &self.resolve {
-            Some(r) => info
-                .resolve_mode(r.mode)
-                .resolve_image_view(r.attachment.view)
-                .resolve_image_layout(r.layout),
-            None => info,
-        }
+    /// mapple (P3): its load and store ops as the rendering would take them; `resumed` loads.
+    pub(crate) fn ops(&self, resumed: bool) -> (vk::AttachmentLoadOp, vk::AttachmentStoreOp) {
+        (if resumed { vk::AttachmentLoadOp::LOAD } else { self.load }, self.store)
+    }
+
+    /// mapple (P3): its clear value.
+    pub(crate) fn clear_value(&self) -> vk::ClearValue {
+        self.clear
     }
 
     /// The barrier that moves its level and layers, every aspect, from `old` to `new`, after
@@ -683,47 +686,25 @@ impl Pass {
             .chain(resolves.filter(|r| r.moves()).map(|r| &r.texture))
     }
 
-    /// Records `vkCmdBeginRendering` of the pass into `command`; `resumed`, again after the
-    /// encoder ended it early, loading what it stored.
-    ///
+    /// Begins the single-subpass render pass, retaining its instance until completion.
     /// # Safety
-    ///
-    /// `command` records outside any rendering and keeps each attachment's texture until it
-    /// retires; each attachment is in the layout the pass renders it in.
+    /// The command records outside rendering; its GPU record retains every attachment texture.
     pub(crate) unsafe fn begin(
         &self,
-        device: &ash::Device,
+        core: &Core,
         command: vk::CommandBuffer,
         resumed: bool,
-    ) {
-        let colors: Vec<vk::RenderingAttachmentInfo> = (self.colors.iter())
-            .map(|c| {
-                c.as_ref()
-                    .map_or_else(Default::default, |t| t.info(resumed))
-            })
-            .collect();
-        let depth = self.depth.as_ref().map(|t| t.info(resumed));
-        let stencil = self.stencil.as_ref().map(|t| t.info(resumed));
-        let [width, height] = self.reach;
-        let mut info = vk::RenderingInfo::default()
-            .render_area(vk::Rect2D {
-                offset: vk::Offset2D { x: 0, y: 0 },
-                extent: vk::Extent2D { width, height },
-            })
-            .layer_count(self.layers)
-            .color_attachments(&colors);
-        if let Some(depth) = &depth {
-            info = info.depth_attachment(depth);
+        renderings: &mut Vec<Arc<crate::render_pass::Framebuffer>>,
+    ) -> Result<(), Error> {
+        // SAFETY: the caller's contract. The retained instance is released before its views.
+        let instance = unsafe { crate::render_pass::begin(core, command, self, resumed) }?;
+        if renderings
+            .last()
+            .is_none_or(|last| !Arc::ptr_eq(last, &instance))
+        {
+            renderings.push(instance);
         }
-        if let Some(stencil) = &stencil {
-            info = info.stencil_attachment(stencil);
-        }
-        // SAFETY: as the caller states; the render area (`reach`) lies inside every attachment,
-        // and every draw's scissor inside Metal's area, which lies inside it; each attachment and
-        // resolve is a view of one level and the pass's layers of its image, at most the device's
-        // `maxFramebufferLayers` (`Pass::check`), and a depth and a stencil attachment both set are
-        // one view.
-        unsafe { device.cmd_begin_rendering(command, &info) };
+        Ok(())
     }
 
     /// Checks `d` on the device of `core`.
@@ -1172,9 +1153,13 @@ fn target(
     resolve: Option<Box<Resolve>>,
 ) -> Result<Target, Error> {
     let (load, store) = ops(load, store)?;
-    let layout = match attachment.home {
-        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL => vk::ImageLayout::ATTACHMENT_OPTIMAL,
-        home => home,
+    let layout = match (
+        attachment.aspects == vk::ImageAspectFlags::COLOR,
+        attachment.home,
+    ) {
+        (true, _) => vk::ImageLayout::GENERAL,
+        (false, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL) => vk::ImageLayout::ATTACHMENT_OPTIMAL,
+        (_, home) => home,
     };
     Ok(Target {
         texture: texture.clone(),

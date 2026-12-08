@@ -9154,3 +9154,11 @@ mapple_task_graphics_footprint(task_t task, int64_t bytes)
 		ledger_debit(task->ledger, task_ledgers.phys_footprint, -bytes);
 	}
 }
+
+/* Open Mapple: the main executable's Mach-O header (bsd/vm/vm_unix.c code patches). */
+mach_vm_address_t mapple_task_main_header(task_t task);
+mach_vm_address_t
+mapple_task_main_header(task_t task)
+{
+	return task ? task->mach_header_vm_address : 0;
+}

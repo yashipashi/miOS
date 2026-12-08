@@ -1041,6 +1041,48 @@ fn heap_converted(
     Ok(x)
 }
 
+/// Exchange an identity storage alias's red and blue, selected by its resource ID's format.
+/// Slots with a statically declared conversion have no dynamic conversion keys.
+fn identity_converted(
+    cx: &mut EmitCx<'_>,
+    fb: &mut FunctionBuilder<'_>,
+    image: ImageRef,
+    x: SValue,
+    c: &super::HeapConversions,
+) -> BResult<SValue> {
+    if c.swap.is_empty() {
+        return Ok(x);
+    }
+    use crate::metal::resource_word::TextureWord;
+    let word = match image {
+        ImageRef::Slot(index) => identity_id(cx, fb, index)?.1,
+        ImageRef::Heap { handle, .. } => {
+            // Identity texture handles carry their element and the conversion
+            // flag; the original resource ID was decoded at the handle load.
+            let handle = cx.operand(fb, handle)?;
+            let mask = u32s(fb, 1, crate::memory::handles::HANDLE_RED_BLUE)?;
+            let flag = fb.binary(BinOp::BitwiseAnd, handle, mask)?;
+            let zero = u32s(fb, 1, 0)?;
+            let is = fb.binary(BinOp::INotEqual, flag, zero)?;
+            let swapped = swizzle_bgra(fb, x)?;
+            return fb.select(is, swapped, x);
+        }
+    };
+    let shift = u32s(fb, 1, TextureWord::PIXEL_FORMAT_SHIFT)?;
+    let format = fb.binary(BinOp::ShiftRightLogical, word, shift)?;
+    let mut among = None;
+    for &(pf, _) in &c.swap {
+        let pf = u32s(fb, 1, pf)?;
+        let equal = fb.binary(BinOp::IEqual, format, pf)?;
+        among = Some(match among {
+            None => equal,
+            Some(any) => fb.binary(BinOp::LogicalOr, any, equal)?,
+        });
+    }
+    let swapped = swizzle_bgra(fb, x)?;
+    fb.select(among.expect("nonempty swap keys"), swapped, x)
+}
+
 /// Whether heap handle `handle` carries one of `keys`: its texel class index
 /// (`memory::handles::HANDLE_TEXEL_CLASS`) and red-blue order (`HANDLE_RED_BLUE`) together.
 fn heap_key_among(
@@ -2591,6 +2633,9 @@ fn read_texel(cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>, r: &Read) -> BR
     // A storage member viewed through its alias: its red and blue exchanged and its sRGB codes
     // decoded, before Metal's out-of-bounds texel is selected.
     let texel = match r.image {
+        image if cx.plan.families.access.identity => {
+            identity_converted(cx, fb, image, texel, &r.heap_conversions)?
+        }
         ImageRef::Heap { handle, .. } => {
             heap_converted(cx, fb, handle, texel, &r.heap_conversions, r.texel, true)?
         }
@@ -3052,6 +3097,9 @@ fn write(cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>, w: &Write) -> BResul
     // A storage member viewed through its alias: its sRGB codes encoded and its red and blue
     // exchanged.
     let texel = match w.image {
+        image if cx.plan.families.access.identity => {
+            identity_converted(cx, fb, image, texel, &w.heap_conversions)?
+        }
         ImageRef::Heap { handle, .. } => {
             heap_converted(cx, fb, handle, texel, &w.heap_conversions, w.texel, false)?
         }

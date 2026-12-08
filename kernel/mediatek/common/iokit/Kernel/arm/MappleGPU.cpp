@@ -4387,6 +4387,10 @@ mapple_gpu_surface_pa(MappleSurface *surface)
 bool
 mapple_gpu_surface_idle(MappleSurface *surface, uint64_t *jobs)
 {
+	if (!mapple_surface_external_idle(surface)) {
+		if (jobs) *jobs = 0;
+		return false;
+	}
 	MappleGPUAccelerator *gpu = gMappleGPU;
 	if (gpu == NULL || surface == NULL || gpu->gate() == NULL) {
 		if (jobs != NULL) {
@@ -4409,6 +4413,8 @@ mapple_gpu_surface_idle(MappleSurface *surface, uint64_t *jobs)
 IOReturn
 mapple_gpu_surface_wait(MappleSurface *surface, uint32_t timeoutMs)
 {
+	IOReturn external = mapple_surface_external_wait(surface, timeoutMs);
+	if (external != kIOReturnSuccess) return external;
 	MappleGPUAccelerator *gpu = gMappleGPU;
 	if (gpu == NULL || surface == NULL || gpu->gate() == NULL) {
 		return kIOReturnSuccess;

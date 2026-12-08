@@ -45,6 +45,12 @@
  *   wifi off       CONN CPU back in reset, MTCMOS off, rails and pinmux as before "wifi on".
  *
  * PMIC writes go through MTKPwrap::writeRegulator (VCN18/VCN33/VCN28 enable/mode bits, VCN33 = 3.3 V only).
+ *
+ * MT6855 (devonn, /arm-io/wlan connsys = "mt6855"): the same CONNSYS family (gen4m SOC2_1X1, legacy WMT) with an
+ * MT6631 A-die there; "wifi status/detect/on/off" take the MT6855 section's register sequence (SPM/TOPRGU in the VLP
+ * block at 0x1c00xxxx, bus protection at infracfg_ao 0x10001c40-c9c, chip id 0x100c0000, RC-mode XO) and its rails
+ * (MT6363 VRFIO18, MT6369 VCN33_1/VCN33_2, MT6685 VRFCK1 voter) through MTKSpmi.cpp; firmware *_1b_1* from
+ * /usr/share/firmware/wifi/devonn/; LK's CONNSYS and Wi-Fi memory from LK's tree ("wifi lkdt"). The rest is shared.
  */
 #if defined(ARM64_BOARD_CONFIG_MT6781)
 #include <sys/param.h>
@@ -76,7 +82,15 @@ extern void *mt6631_wifi_dma_alloc(uint32_t size, uint64_t *pa);
 extern void mt6631_wifi_dma_flush(uint32_t offset, uint32_t len);
 extern void *mt6631_wifi_dma_uncached(void);
 
-#define WIFI_FW_DIR             "/usr/share/firmware/wifi/viva/"
+/* MT6855 (devonn): the same CONNSYS family behind other AP registers and PMICs; see the "MT6855" section below. */
+static bool is6855(void);
+static const char *m55_name(int which);
+static size_t m55_status(char *out, size_t len, size_t o);
+static size_t m55_detect(char *out, size_t len, size_t o);
+static size_t m55_on(char *out, size_t len, size_t o);
+static size_t m55_off(char *out, size_t len, size_t o);
+
+#define WIFI_FW_DIR             (is6855() ? "/usr/share/firmware/wifi/devonn/" : "/usr/share/firmware/wifi/viva/")
 #define EMI_SIZE                0x500000
 #define EMI_CONN_BASE           0xf0000000u
 
@@ -164,6 +178,50 @@ extern void *mt6631_wifi_dma_uncached(void);
 #define WF_RX_EXT(n)            (0x18004580 + 4 * (n))
 #define WF_READY                0x180c1140      /* (v & 0x6) == 0x6: WiFi firmware ready */
 
+/*
+ * MT6855 (devonn). Sources (GPL, reference only): MotorolaMobilityLLC vendor-mediatek-kernel_modules-connectivity-common
+ * (android-13-release-ttt) common_main/platform/mt6855.c, mt6855_pos_gen.c ("Pxxxe_connsys_power_on_sequence_20220217"),
+ * include/mt6855.h; kernel-mtk (android-14-release-u1tos34.1-157-5-13) mtk-scpsys-mt6855.c, scpsys.h, clk-mt6855-bus.c,
+ * clk-mt6855-peri.c, mt6363/mt6369-regulator.h. The CONN side (0x18xxxxxx) is MT6781's; the AP side moved.
+ */
+#define M55_SPM_POWERON_CONFIG  0x1c001000
+#define M55_SPM_CONN_PWR_CON    0x1c001e04      /* PWR_RST_B .. PWR_CLK_DIS as MT6781; ack bit 30, 2nd ack bit 31 */
+#define M55_SPM_PWR_STATUS      0x1c001f34      /* bit 1 CONN */
+#define M55_SPM_PWR_STATUS_2ND  0x1c001f38
+#define M55_PWR_ACK             (1u << 30)
+#define M55_PWR_ACK_2ND         (1u << 31)
+#define M55_RGU_VLP_SWSYSRST0   0x1c007200      /* key 0x88 in [31:24]; bit 14 = CONNSYS reset (ap_sw_rst_b) */
+#define M55_RGU_VCORE_SWSYSRST0 0x1c007208      /* key 0x88; bit 5 = CONNSYS CPU reset */
+#define M55_PROT0_SET           0x10001c44      /* INFRASYS0: bit 8 = CONN2AP AXI RX */
+#define M55_PROT0_CLR           0x10001c48
+#define M55_PROT0_EN            0x10001c40
+#define M55_PROT0_RDY           0x10001c4c
+#define M55_PROT1_SET           0x10001c54      /* INFRASYS1: bit 12 = AP2CONN AHB TX */
+#define M55_PROT1_CLR           0x10001c58
+#define M55_PROT1_EN            0x10001c50
+#define M55_PROT1_RDY           0x10001c5c
+#define M55_PROTM_SET           0x10001c94      /* MCU0: bit 0 = AP2CONN AHB RX, bit 1 = CONN2AP AXI TX */
+#define M55_PROTM_CLR           0x10001c98
+#define M55_PROTM_EN            0x10001c90
+#define M55_PROTM_RDY           0x10001c9c
+#define M55_CCIF4_CG_CLR        0x100010c4      /* IFRAO3 bit 28 = ifrao_ccif4_ap (the consys node's "ccif" clock) */
+#define M55_CCIF4_CG_STA        0x100010c8
+#define M55_CCIF4_CG_BIT        (1u << 28)
+#define M55_CCIF_MISC_CLR_2     0x10001bf0      /* 0x70000: clear WIFI active / CCIF4 ready / WIFI power */
+#define M55_EMI_GPS_MAPPING     0x10001398
+#define M55_GPIO_DIR6           0x10005060
+#define M55_GPIO_DOUT6          0x10005160
+#define M55_IOCFG_RT_DRV        0x11ec0000      /* [29:27]: TOP_SPI driving */
+#define M55_SRCLKEN_RC_CFG1     0x1c00d004      /* bit 0: RC mode (PMIC LDOs voted by PMRC_EN) */
+#define M55_PERAO_CG0_CLR       0x1103602c      /* pericfg_ao PERAO0 bit 9 = peraop_btif_bclk */
+#define M55_PERAO_CG0_STA       0x11036010
+#define M55_PERAO_CG0_BTIF      (1u << 9)
+#define M55_CONN_VERSION_VALUE  0x100c0000      /* 0x180b1010 */
+#define M55_CONN_HIF_CFG_RSV    0x1800701c      /* bit 7: CONN CPU reset released (host CSR) */
+#define M55_CONN_GPS_TIA        0x1800217c
+#define M55_CONN_RC_OSC_CTL_0   0x180c1240
+#define M55_CONN_ON_RSV         0x180c1130      /* bit 8: A-die is MT6631 */
+
 static inline uint32_t rd(uint64_t pa) { return ml_phys_read_word_64(pa); }
 static inline void wr(uint64_t pa, uint32_t v) { __builtin_arm_dsb(0xf); ml_phys_write_word_64(pa, v); }   /* WC descriptors first */
 static inline void rmw(uint64_t pa, uint32_t mask, uint32_t val) { wr(pa, (rd(pa) & ~mask) | (val & mask)); }
@@ -206,6 +264,9 @@ conn_unprotected(void)
 static size_t
 wifi_status(char *out, size_t len, size_t o)
 {
+	if (is6855()) {
+		return m55_status(out, len, o);
+	}
 	uint32_t pwr = rd(SPM_CONN_PWR_CON);
 	say("conn power: PWR_CON 0x%08x (on %u/%u iso %u rst_b %u clk_dis %u), status %u/%u, bus protect 0x%08x/0x%08x (%s)\n",
 	    pwr, !!(pwr & PWR_ON), !!(pwr & PWR_ON_2ND), !!(pwr & PWR_ISO), !!(pwr & PWR_RST_B), !!(pwr & PWR_CLK_DIS),
@@ -281,6 +342,9 @@ conn_off(char *out, size_t len, size_t o)
 static size_t
 wifi_detect(char *out, size_t len, size_t o)
 {
+	if (is6855()) {
+		return m55_detect(out, len, o);
+	}
 	if (rd(SPM_PWR_STATUS) & CONN_PWR_STA) {
 		say("detect: CONN is already powered: refused (wifi status)\n");
 		return o;
@@ -637,6 +701,9 @@ static LCK_MTX_DECLARE(btif_mtx, &btif_lck_grp);       /* BTIF and st: "wifi wmt
 static size_t
 wifi_off(char *out, size_t len, size_t o)
 {
+	if (is6855()) {
+		return m55_off(out, len, o);
+	}
 	if (!vw.on) {
 		say("off: not on (wifi on)\n");
 		return o;
@@ -657,6 +724,9 @@ wifi_off(char *out, size_t len, size_t o)
 static size_t
 wifi_on(char *out, size_t len, size_t o)
 {
+	if (is6855()) {
+		return m55_on(out, len, o);
+	}
 	if (vw.on || (rd(SPM_PWR_STATUS) & CONN_PWR_STA)) {
 		say("on: CONN is already powered (wifi status / wifi off)\n");
 		return o;
@@ -793,6 +863,792 @@ fail:
 	return o;
 }
 
+/*
+ * ---- MT6855 (devonn): CONNSYS power, PMIC rails and A-die, as mt6855.c / mt6855_pos_gen.c do them ----
+ *
+ * Selected by the ADT (/arm-io/wlan's connsys = "mt6855", device/motorola/devonn/adt.py); everything after the MCU's
+ * idle loop (WMT over BTIF, WFDMA firmware download, commands) is MT6781's code above and below. The rails are on the
+ * MT6363 (SPMI slave 4) and MT6369 (5), with a clock buffer voter on the MT6685 (9), through MTKSpmi.cpp's C API; a
+ * register its allowlist refuses (-3) is logged and skipped. Every PMIC bit written is remembered and put back, in
+ * reverse order, by "wifi off" (and by "wifi detect" before it returns).
+ *   MT6631 A-die (firmware *_1b_1*): VRFIO18 1.8 V, VCN33_1 3.3 V, VCN33_2 2.8 V (the old VCN28 role).
+ *   MT6635 A-die (*_1c_1*): VCN13 1.3 V too, and other VCN33 uses: not done here yet (detect reports it).
+ * Both are on in RC mode (SRCLKEN_RC 0x1c00d004 bit 0, set on this phone) the way stock sets them: SW enable plus the
+ * PMRC_EN[9:6] votes; VCN33_2 only by vote in RC mode (consys_hw_vcn28_ctrl).
+ */
+extern int mtk_spmi_read(uint32_t sid, uint32_t addr, uint8_t *value);         /* iokit/Kernel/arm/MTKSpmi.cpp */
+extern int mtk_spmi_update(uint32_t sid, uint32_t addr, uint8_t mask, uint8_t value);
+extern int mtk_spmi_ready(void);
+extern int mt6631_wifi_wide;                                                    /* MT6631WiFi.cpp: above 4 GiB too */
+extern void *mt6631_wifi_emi_fixed(uint64_t pa, uint32_t size);
+extern void *mt6631_wifi_dma_fixed(uint64_t pa, uint32_t size);
+
+#define M55_SID_MT6363          4
+#define M55_SID_MT6369          5
+#define M55_SID_MT6685          9
+
+static struct {
+	uint32_t adie;                  /* 0x6631, 0x6635, 0 unknown */
+	bool     rc;                    /* SRCLKEN_RC mode at the last power-on */
+	uint32_t oldM23, oldM24, oldDrv;
+	int      nsaved, skipped;
+	struct { uint8_t sid, mask, old; uint16_t addr; } saved[96];
+} m55;
+
+static bool
+is6855(void)
+{
+	static int v = -1;
+	if (v < 0) {
+		DTEntry e;
+		void const *p = NULL;
+		unsigned int sz = 0;
+		v = (SecureDTLookupEntry(NULL, "/arm-io/wlan", &e) == kSuccess &&
+		    SecureDTGetProperty(e, "connsys", &p, &sz) == kSuccess && sz >= 6 &&
+		    strncmp((const char *)p, "mt6855", 6) == 0) ? 1 : 0;
+	}
+	return v == 1;
+}
+
+/* 0 mcu, 1 bt, 2 wifi RAM patch, 3 WIFI_RAM_CODE, 4 NVRAM default: flavor b = MT6631, c = MT6635 (kalGetFwFlavorByPlat) */
+static const char *
+m55_name(int which)
+{
+	static const char *const b[] = { "soc2_2_ram_mcu_1b_1_hdr.bin", "soc2_2_ram_bt_1b_1_hdr.bin",
+		                         "soc2_2_ram_wifi_1b_1_hdr.bin", "WIFI_RAM_CODE_soc2_2_1b_1.bin",
+		                         "stWifiCfgDefault_devonn.bin" };
+	static const char *const c[] = { "soc2_2_ram_mcu_1c_1_hdr.bin", "soc2_2_ram_bt_1c_1_hdr.bin",
+		                         "soc2_2_ram_wifi_1c_1_hdr.bin", "WIFI_RAM_CODE_soc2_2_1c_1.bin",
+		                         "stWifiCfgDefault_devonn.bin" };
+	return (m55.adie == 0x6635 ? c : b)[which];
+}
+
+static int
+m55_pmic_rd(uint32_t sid, uint32_t addr)
+{
+	uint8_t v = 0;
+	return mtk_spmi_read(sid, addr, &v) == 0 ? v : -1;
+}
+
+/* Read-modify-write of `mask`, the old bits remembered (rec) for m55_pmic_restore. -3 (not allowlisted): logged, skipped. */
+static int
+m55_pmic_set(uint32_t sid, uint32_t addr, uint8_t mask, uint8_t val, bool rec, char *out, size_t len, size_t *po)
+{
+	size_t o = *po;
+	int old = m55_pmic_rd(sid, addr);
+	if (old < 0) {
+		say("pmic: sid %u 0x%04x: read failed\n", sid, addr);
+		*po = o;
+		return -2;
+	}
+	int e = mtk_spmi_update(sid, addr, mask, val & mask);
+	if (e == -3) {
+		m55.skipped++;
+		say("pmic: sid %u 0x%04x mask 0x%02x <- 0x%02x refused (not in MTKSpmi's allowlist): skipped\n", sid, addr,
+		    mask, val & mask);
+		e = 0;
+	} else if (e != 0) {
+		say("pmic: sid %u 0x%04x mask 0x%02x <- 0x%02x: error %d (was 0x%02x)\n", sid, addr, mask, val & mask, e, old);
+	} else if (rec && m55.nsaved < (int)(sizeof(m55.saved) / sizeof(m55.saved[0]))) {
+		m55.saved[m55.nsaved].sid = (uint8_t)sid;
+		m55.saved[m55.nsaved].addr = (uint16_t)addr;
+		m55.saved[m55.nsaved].mask = mask;
+		m55.saved[m55.nsaved].old = (uint8_t)old;
+		m55.nsaved++;
+	}
+	*po = o;
+	return e;
+}
+
+static void
+m55_pmic_restore(char *out, size_t len, size_t *po)
+{
+	size_t o = *po;
+	int bad = 0;
+	for (int i = m55.nsaved - 1; i >= 0; i--) {
+		if (mtk_spmi_update(m55.saved[i].sid, m55.saved[i].addr, m55.saved[i].mask,
+		    m55.saved[i].old & m55.saved[i].mask) != 0) {
+			bad++;
+		}
+		if (m55.saved[i].mask & 1) {
+			delay(300);                     /* between rails (an enable bit) */
+		}
+	}
+	say("pmic: %d writes put back%s\n", m55.nsaved, bad ? ", SOME FAILED" : "");
+	m55.nsaved = 0;
+	*po = o;
+}
+
+struct m55_bits { uint8_t sid; uint16_t addr; uint8_t mask, val; };
+
+/* mt6855.c: the RC-mode votes (PMRC_EN[9],[8],[7],[6]: OP_MODE 0, OP_EN 1, OP_CFG 0 each), and the legacy HW0 bits */
+static const struct m55_bits m55_vrfio18_rc[] = {
+	{ 4, 0x1bd8, 0x02, 0 }, { 4, 0x1bd2, 0x02, 0x02 }, { 4, 0x1bd5, 0x02, 0 },
+	{ 4, 0x1bd9, 0x01, 0 }, { 4, 0x1bd3, 0x01, 0x01 }, { 4, 0x1bd6, 0x01, 0 },
+	{ 4, 0x1bd8, 0x80, 0 }, { 4, 0x1bd2, 0x80, 0x80 }, { 4, 0x1bd5, 0x80, 0 },
+	{ 4, 0x1bd8, 0x40, 0 }, { 4, 0x1bd2, 0x40, 0x40 }, { 4, 0x1bd5, 0x40, 0 },
+};
+static const struct m55_bits m55_vrfio18_hw[] = { { 4, 0x1bd4, 1, 1 }, { 4, 0x1bd7, 1, 1 }, { 4, 0x1bda, 1, 1 } };
+static const struct m55_bits m55_vcn33_1_rc[] = {
+	{ 5, 0x1c4a, 0x02, 0 }, { 5, 0x1c44, 0x02, 0x02 }, { 5, 0x1c47, 0x02, 0 },
+	{ 5, 0x1c4b, 0x01, 0 }, { 5, 0x1c45, 0x01, 0x01 }, { 5, 0x1c48, 0x01, 0 },
+	{ 5, 0x1c4a, 0x80, 0 }, { 5, 0x1c44, 0x80, 0x80 }, { 5, 0x1c47, 0x80, 0 },
+	{ 5, 0x1c4a, 0x40, 0 }, { 5, 0x1c44, 0x40, 0x40 }, { 5, 0x1c47, 0x40, 0 },
+};
+static const struct m55_bits m55_vcn33_1_hw[] = { { 5, 0x1c46, 1, 1 }, { 5, 0x1c49, 1, 1 }, { 5, 0x1c4c, 1, 1 } };
+static const struct m55_bits m55_vcn33_2_rc[] = {           /* consys_hw_vcn28_ctrl: PMRC_EN[9][6] */
+	{ 5, 0x1c58, 0x02, 0 }, { 5, 0x1c52, 0x02, 0x02 }, { 5, 0x1c55, 0x02, 0 },
+	{ 5, 0x1c58, 0x40, 0 }, { 5, 0x1c52, 0x40, 0x40 }, { 5, 0x1c55, 0x40, 0 },
+};
+static const struct m55_bits m55_vcn33_2_hw[] = { { 5, 0x1c54, 1, 1 }, { 5, 0x1c57, 1, 0 }, { 5, 0x1c5a, 1, 1 } };
+
+static int
+m55_bits(const struct m55_bits *b, unsigned n, char *out, size_t len, size_t *po)
+{
+	int e = 0;
+	for (unsigned i = 0; i < n && e == 0; i++) {
+		e = m55_pmic_set(b[i].sid, b[i].addr, b[i].mask, b[i].val, true, out, len, po);
+	}
+	return e;
+}
+
+/* An LDO: voltage select [3:0], then SW_LP = 0 (bit 1), then SW_EN (bit 0) if `en` (regulator_set_voltage/_mode/_enable). */
+static int
+m55_ldo(const char *name, uint32_t sid, uint32_t en_reg, uint32_t vosel_reg, uint8_t vosel, bool en, char *out,
+    size_t len, size_t *po)
+{
+	size_t o = *po;
+	int r_en = m55_pmic_rd(sid, en_reg), r_vs = m55_pmic_rd(sid, vosel_reg);
+	say("pmic: %s before: en 0x%02x vosel 0x%02x; setting vosel %u%s\n", name, r_en & 0xff, r_vs & 0xff, vosel,
+	    en ? ", on" : " (on by vote only)");
+	*po = o;
+	if (r_en < 0 || r_vs < 0) {
+		return -2;
+	}
+	int e = m55_pmic_set(sid, vosel_reg, 0x0f, vosel, true, out, len, po);
+	if (e == 0) {
+		e = m55_pmic_set(sid, en_reg, 0x02, 0, true, out, len, po);
+	}
+	if (e == 0 && en) {
+		e = m55_pmic_set(sid, en_reg, 0x01, 1, true, out, len, po);
+	}
+	return e;
+}
+
+/* MT6685 VRFCK1 voter (consys_update_clock_vrfck1_voter): 1.25 V (0) while CONNSYS is on, 1.4 V (3) after. */
+static int
+m55_vrfck1(bool on, char *out, size_t len, size_t *po)
+{
+	int e = m55_pmic_set(M55_SID_MT6685, 0x39e, 0xff, 0x7a, false, out, len, po);
+	e |= m55_pmic_set(M55_SID_MT6685, 0x39f, 0xff, 0x99, false, out, len, po);
+	e |= m55_pmic_set(M55_SID_MT6685, 0x1c92, 0x0f, on ? 0x0 : 0x3, false, out, len, po);
+	e |= m55_pmic_set(M55_SID_MT6685, 0x39e, 0xff, 0x00, false, out, len, po);
+	e |= m55_pmic_set(M55_SID_MT6685, 0x39f, 0xff, 0x00, false, out, len, po);
+	return e;
+}
+
+/* consys_hw_vcn18_ctrl(ENABLE) for the MT6631: the voter, VRFIO18 1.8 V, VCN33_1 3.3 V (votes in RC mode, HW0 else) */
+static int
+m55_rails_on(char *out, size_t len, size_t *po)
+{
+	int e = m55_vrfck1(true, out, len, po);
+	e |= m55_ldo("VRFIO18", M55_SID_MT6363, 0x1bcd, 0x1f2c, 0xc, true, out, len, po);
+	if (e == 0) {
+		e = m55.rc ? m55_bits(m55_vrfio18_rc, 12, out, len, po) : m55_bits(m55_vrfio18_hw, 3, out, len, po);
+	}
+	if (e == 0) {
+		e = m55_ldo("VCN33_1", M55_SID_MT6369, 0x1c3f, 0x1db1, 0xd, true, out, len, po);
+	}
+	if (e == 0) {
+		e = m55.rc ? m55_bits(m55_vcn33_1_rc, 12, out, len, po) : m55_bits(m55_vcn33_1_hw, 3, out, len, po);
+	}
+	return e;
+}
+
+/* consys_hw_vcn28_ctrl(ENABLE): VCN33_2 at 2.8 V, by vote in RC mode, SW enable + HW0 (cfg 0) in legacy mode */
+static int
+m55_vcn28_on(char *out, size_t len, size_t *po)
+{
+	int e = m55_ldo("VCN33_2", M55_SID_MT6369, 0x1c4d, 0x1db5, 0x9, !m55.rc, out, len, po);
+	if (e == 0) {
+		e = m55.rc ? m55_bits(m55_vcn33_2_rc, 6, out, len, po) : m55_bits(m55_vcn33_2_hw, 3, out, len, po);
+	}
+	return e;
+}
+
+static void
+m55_rails_off(char *out, size_t len, size_t *po)
+{
+	m55_pmic_restore(out, len, po);
+	(void)m55_vrfck1(false, out, len, po);
+}
+
+static size_t
+m55_rail_status(char *out, size_t len, size_t o)
+{
+	static const struct { const char *n; uint8_t sid; uint16_t en, vosel, mon; } r[] = {
+		{ "VRFIO18", 4, 0x1bcd, 0x1f2c, 0x1bd1 }, { "VCN13", 4, 0x1d07, 0x1b3f, 0x1d0b },
+		{ "VCN33_1", 5, 0x1c3f, 0x1db1, 0x1c43 }, { "VCN33_2", 5, 0x1c4d, 0x1db5, 0x1c51 },
+	};
+	if (mtk_spmi_ready() != 1) {
+		say("pmic: SPMI not ready (MTKSpmi: ADT spmi node + mp_spmi=1): rails not read\n");
+		return o;
+	}
+	say("pmic:");
+	for (unsigned i = 0; i < sizeof(r) / sizeof(r[0]); i++) {
+		say(" %s en %02x vosel %02x mon %02x;", r[i].n, m55_pmic_rd(r[i].sid, r[i].en) & 0xff,
+		    m55_pmic_rd(r[i].sid, r[i].vosel) & 0xff, m55_pmic_rd(r[i].sid, r[i].mon) & 0xff);
+	}
+	say(" vrfck1 voter %02x; %d writes held, %d skipped\n", m55_pmic_rd(M55_SID_MT6685, 0x1c92) & 0xff, m55.nsaved,
+	    m55.skipped);
+	return o;
+}
+
+static bool
+m55_powered(void)
+{
+	return (rd(M55_SPM_PWR_STATUS) & CONN_PWR_STA) && (rd(M55_SPM_PWR_STATUS_2ND) & CONN_PWR_STA);
+}
+
+static bool
+m55_unprotected(void)
+{
+	return (rd(M55_PROT0_RDY) & (1u << 8)) == 0 && (rd(M55_PROT1_RDY) & (1u << 12)) == 0 &&
+	       (rd(M55_PROTM_RDY) & 0x3) == 0;
+}
+
+static size_t
+m55_status(char *out, size_t len, size_t o)
+{
+	uint32_t pwr = rd(M55_SPM_CONN_PWR_CON);
+	say("mt6855 conn power: PWR_CON 0x%08x (on %u/%u ack %u/%u iso %u rst_b %u clk_dis %u), status %u/%u; bus protect "
+	    "rdy 0x%08x/0x%08x/0x%08x (%s); ccif4 clock %s\n", pwr, !!(pwr & PWR_ON), !!(pwr & PWR_ON_2ND),
+	    !!(pwr & M55_PWR_ACK), !!(pwr & M55_PWR_ACK_2ND), !!(pwr & PWR_ISO), !!(pwr & PWR_RST_B),
+	    !!(pwr & PWR_CLK_DIS), !!(rd(M55_SPM_PWR_STATUS) & CONN_PWR_STA), !!(rd(M55_SPM_PWR_STATUS_2ND) & CONN_PWR_STA),
+	    rd(M55_PROT0_RDY), rd(M55_PROT1_RDY), rd(M55_PROTM_RDY), m55_unprotected() ? "conn released" : "conn protected",
+	    (rd(M55_CCIF4_CG_STA) & M55_CCIF4_CG_BIT) ? "gated" : "on");
+	say("rgu vlp 0x%08x (conn reset bit14 %u), vcore 0x%08x (cpu reset bit5 %u); emi remap 0x%08x gps 0x%08x; "
+	    "pinmux mode23 0x%08x mode24 0x%08x drv_rt 0x%08x; srclken rc cfg1 0x%08x (rc mode %u); a-die %s\n",
+	    rd(M55_RGU_VLP_SWSYSRST0), !!(rd(M55_RGU_VLP_SWSYSRST0) & (1u << 14)), rd(M55_RGU_VCORE_SWSYSRST0),
+	    !!(rd(M55_RGU_VCORE_SWSYSRST0) & (1u << 5)), rd(INFRA_EMI_MAPPING), rd(M55_EMI_GPS_MAPPING), rd(GPIO_MODE23),
+	    rd(GPIO_MODE24), rd(M55_IOCFG_RT_DRV), rd(M55_SRCLKEN_RC_CFG1), rd(M55_SRCLKEN_RC_CFG1) & 1,
+	    m55.adie == 0x6631 ? "MT6631" : m55.adie == 0x6635 ? "MT6635" : "not detected yet");
+	o = m55_rail_status(out, len, o);
+	if (m55_powered() && m55_unprotected()) {
+		wr(CONN_HOST_CSR, 0x30000);
+		delay(200);
+		say("conn: host csr 0x%08x (hclk %u osc %u), mcu pc 0x%08x, dbg 0x%08x\n", rd(CONN_HOST_CSR),
+		    !!(rd(CONN_HOST_CSR) & (1u << 16)), !!(rd(CONN_HOST_CSR) & (1u << 17)), rd(CONN_MCU_PC),
+		    rd(CONN_MCU_DBG_216C));
+		say("wifi: ready bits 0x%08x (0x6 = firmware ready), LPCTL 0x%08x, GLO_CFG 0x%08x, int_sta 0x%08x; "
+		    "tx3 cidx %u didx %u, tx15 cidx %u didx %u, rx0 cidx %u didx %u, rx1 cidx %u didx %u\n", rd(WF_READY),
+		    rd(WF_LPCTL), rd(WF_GLO_CFG), rd(WF_INT_STA), rd(WF_TX_RING(3) + 8), rd(WF_TX_RING(3) + 12),
+		    rd(WF_TX_RING(15) + 8), rd(WF_TX_RING(15) + 12), rd(WF_RX_RING(0) + 8), rd(WF_RX_RING(0) + 12),
+		    rd(WF_RX_RING(1) + 8), rd(WF_RX_RING(1) + 12));
+		say("conn: version 0x%08x (want 0x%08x), cfg id %u, hw 0x%04x fw 0x%04x, mcu com_reg0 0x%08x (0x1d1e = idle loop)\n",
+		    rd(CONN_VERSION), M55_CONN_VERSION_VALUE, rd(CONN_CFG_ID) & 0xf, rd(CONN_HW_VER) & 0xffff,
+		    rd(CONN_FW_VER) & 0xffff, rd(CONN_MCU_COM_REG0));
+	} else {
+		say("conn registers not read (powered off or protected)\n");
+	}
+	return o;
+}
+
+static void
+m55_pinmux_on(void)
+{
+	m55.oldM23 = rd(GPIO_MODE23);
+	m55.oldM24 = rd(GPIO_MODE24);
+	m55.oldDrv = rd(M55_IOCFG_RT_DRV);
+	rmw(GPIO_MODE23, 0x77777777, 0x11111111);               /* D-die <-> A-die interface (Aux1) */
+	rmw(GPIO_MODE24, 0x7, 0x1);
+	rmw(M55_IOCFG_RT_DRV, 0x38000000, 0x08000000);          /* BT_SPI / TOP_SPI driving */
+}
+
+static void
+m55_pinmux_restore(void)
+{
+	rmw(GPIO_MODE23, 0x77777777, m55.oldM23);
+	rmw(GPIO_MODE24, 0x7, m55.oldM24);
+	rmw(M55_IOCFG_RT_DRV, 0x38000000, m55.oldDrv);
+}
+
+/* consys_hw_reset_bit_set(1), spm clock, consys_hw_power_ctrl_mt6855_gen(1); the CONN CPU stays in reset. */
+static bool
+m55_power_on(char *out, size_t len, size_t *po)
+{
+	size_t o = *po;
+	bool ok = false;
+	static const struct { uint64_t clr, rdy; uint32_t bit; const char *n; } prot[] = {
+		{ M55_PROTM_CLR, M55_PROTM_RDY, 1u << 0, "AHB RX" }, { M55_PROT0_CLR, M55_PROT0_RDY, 1u << 8, "AXI RX" },
+		{ M55_PROTM_CLR, M55_PROTM_RDY, 1u << 1, "AXI TX" }, { M55_PROT1_CLR, M55_PROT1_RDY, 1u << 12, "AHB TX" },
+	};
+
+	rmw(M55_RGU_VCORE_SWSYSRST0, 0xff000020, 0x88000020);  /* CONN CPU held in reset */
+	rmw(M55_SPM_POWERON_CONFIG, 0xffff0001, 0x0b160001);
+	wr(M55_CCIF4_CG_CLR, M55_CCIF4_CG_BIT);
+	rmw(M55_SPM_CONN_PWR_CON, PWR_ON, PWR_ON);
+	if (!poll(M55_SPM_CONN_PWR_CON, M55_PWR_ACK, M55_PWR_ACK, 5000)) {
+		say("power: no pwr_ack (PWR_CON 0x%08x)\n", rd(M55_SPM_CONN_PWR_CON));
+		goto done;
+	}
+	rmw(M55_SPM_CONN_PWR_CON, PWR_ON_2ND, PWR_ON_2ND);
+	if (!poll(M55_SPM_CONN_PWR_CON, M55_PWR_ACK_2ND, M55_PWR_ACK_2ND, 5000)) {
+		say("power: no pwr_ack_s (PWR_CON 0x%08x)\n", rd(M55_SPM_CONN_PWR_CON));
+		goto done;
+	}
+	rmw(M55_SPM_CONN_PWR_CON, PWR_CLK_DIS, 0);
+	delay(1);
+	rmw(M55_SPM_CONN_PWR_CON, PWR_ISO, 0);
+	rmw(M55_RGU_VLP_SWSYSRST0, 0xff004000, 0x88000000);    /* CONNSYS out of reset (ap_sw_rst_b) */
+	rmw(M55_SPM_CONN_PWR_CON, PWR_RST_B, PWR_RST_B);
+	delay(5010);
+	for (unsigned i = 0; i < sizeof(prot) / sizeof(prot[0]); i++) {
+		wr(prot[i].clr, prot[i].bit);
+		if (!poll(prot[i].rdy, prot[i].bit, 0, 5000)) {
+			say("power: bus protection %s (0x%x) did not release: CONN registers not touched\n", prot[i].n,
+			    prot[i].bit);
+			goto done;
+		}
+	}
+	wr(M55_CCIF_MISC_CLR_2, 0x70000);
+	delay(5000);
+	say("power: CONN on, status %u/%u, PWR_CON 0x%08x\n", !!(rd(M55_SPM_PWR_STATUS) & CONN_PWR_STA),
+	    !!(rd(M55_SPM_PWR_STATUS_2ND) & CONN_PWR_STA), rd(M55_SPM_CONN_PWR_CON));
+	ok = true;
+done:
+	*po = o;
+	return ok;
+}
+
+/* consys_hw_power_ctrl_mt6855_gen(0) */
+static void
+m55_power_off(char *out, size_t len, size_t *po)
+{
+	size_t o = *po;
+	static const struct { uint64_t set, rdy; uint32_t bit; } prot[] = {
+		{ M55_PROT1_SET, M55_PROT1_RDY, 1u << 12 }, { M55_PROTM_SET, M55_PROTM_RDY, 1u << 1 },
+		{ M55_PROT0_SET, M55_PROT0_RDY, 1u << 8 }, { M55_PROTM_SET, M55_PROTM_RDY, 1u << 0 },
+	};
+	if (m55_powered() && m55_unprotected()) {
+		rmw(M55_CONN_HIF_CFG_RSV, 1u << 7, 0);          /* CPU reset at the host CSR */
+	}
+	rmw(M55_RGU_VCORE_SWSYSRST0, 0xff000020, 0x88000020);
+	for (unsigned i = 0; i < sizeof(prot) / sizeof(prot[0]); i++) {
+		wr(prot[i].set, prot[i].bit);
+		if (!poll(prot[i].rdy, prot[i].bit, prot[i].bit, 10000)) {
+			say("off: bus protection 0x%x not acknowledged\n", prot[i].bit);
+		}
+	}
+	rmw(M55_SPM_CONN_PWR_CON, PWR_RST_B, 0);
+	rmw(M55_SPM_CONN_PWR_CON, PWR_ISO, PWR_ISO);
+	rmw(M55_RGU_VLP_SWSYSRST0, 0xff004000, 0x88004000);
+	rmw(M55_SPM_CONN_PWR_CON, PWR_CLK_DIS, PWR_CLK_DIS);
+	delay(1);
+	rmw(M55_SPM_CONN_PWR_CON, PWR_ON, 0);
+	rmw(M55_SPM_CONN_PWR_CON, PWR_ON_2ND, 0);
+	bool off = poll(M55_SPM_PWR_STATUS, CONN_PWR_STA, 0, 10000);
+	say("off: MTCMOS %s (PWR_CON 0x%08x)\n", off ? "off" : "STILL ON", rd(M55_SPM_CONN_PWR_CON));
+	*po = o;
+}
+
+/* polling_consys_chipid_mt6855_gen: 0x180b1010 == 0x100c0000 (11 x 20 ms), config id 1, HW/ROM version 0x8a00 */
+static bool
+m55_chipid(const char *who, char *out, size_t len, size_t *po)
+{
+	size_t o = *po;
+	bool ok = false;
+	for (int i = 0; i < 11 && !(ok = rd(CONN_VERSION) == M55_CONN_VERSION_VALUE); i++) {
+		delay(20000);
+	}
+	say("%s: conn version 0x%08x (%s), cfg id %u, hw 0x%04x, fw 0x%04x\n", who, rd(CONN_VERSION), ok ? "ok" :
+	    "UNEXPECTED", rd(CONN_CFG_ID) & 0xf, rd(CONN_HW_VER) & 0xffff, rd(CONN_FW_VER) & 0xffff);
+	*po = o;
+	return ok;
+}
+
+/* consys_set_xo_osc_ctrl_mt6855_gen with WMT_SOC_devonn_epa.cfg's co_clock_flag=1 */
+static void
+m55_xo(void)
+{
+	if (!m55.rc) {
+		rmw(M55_CONN_RC_OSC_CTL_0, 1u << 7, 0);
+		rmw(CONN_XO_1204, 0xff00, 0x0600);
+		rmw(CONN_XO_1200, 0xffff, 0x0708);
+		rmw(CONN_XO_1204, 1u << 0, 0);
+		return;
+	}
+	for (uint64_t a = 0x180c1244; a <= 0x180c125c; a += 8) {        /* GPS, BT, WF, TOP: stable time, unmask ack */
+		wr(a, 0x02080706);
+		rmw(a + 4, 1u << 16, 0);
+	}
+	rmw(M55_CONN_RC_OSC_CTL_0, 0x1010, 0x1010);
+	rmw(M55_CONN_RC_OSC_CTL_0, 0x2020, 0x2020);
+	rmw(M55_CONN_RC_OSC_CTL_0, 0x4040, 0x4040);
+	rmw(M55_CONN_RC_OSC_CTL_0, 0x8080, 0x8080);
+	rmw(M55_CONN_RC_OSC_CTL_0, 1u << 8, 0);                 /* legacy osc control off */
+}
+
+static bool
+m55_spmi_check(const char *who, char *out, size_t len, size_t *po)
+{
+	size_t o = *po;
+	bool ok = mtk_spmi_ready() == 1;
+	if (!ok) {
+		say("%s: no SPMI (MTKSpmi: ADT spmi node + mp_spmi=1): the rails cannot be switched, refused\n", who);
+	}
+	*po = o;
+	return ok;
+}
+
+/* consys_adie_chipid_checking_flow: VRFIO18 only, the CPU in reset, A-die id over the RF SPI, everything back off */
+static size_t
+m55_detect(char *out, size_t len, size_t o)
+{
+	if (m55_powered()) {
+		say("detect: CONN is already powered: refused (wifi status)\n");
+		return o;
+	}
+	if (!m55_spmi_check("detect", out, len, &o)) {
+		return o;
+	}
+	m55.rc = rd(M55_SRCLKEN_RC_CFG1) & 1;
+	m55.nsaved = 0;
+	int e = m55_ldo("VRFIO18", M55_SID_MT6363, 0x1bcd, 0x1f2c, 0xc, true, out, len, &o);
+	delay(300);
+	say("detect: VRFIO18 %s, mon %02x\n", e ? "FAILED" : "on", m55_pmic_rd(M55_SID_MT6363, 0x1bd1) & 0xff);
+	if (e) {
+		goto rails;
+	}
+	m55_pinmux_on();
+	delay(150);
+	if (!m55_power_on(out, len, &o) || !m55_chipid("detect", out, len, &o)) {
+		goto off;
+	}
+	rmw(CONN_MCU_EMI_SLPPROT, 1u << 0, 1u << 0);
+	m55_xo();
+	rmw(CONN_ADIE_CTL, 1u << 0, 1u << 0);
+	{
+		uint32_t a = adie_read(0xb024), b = adie_read(0xb02c);
+		m55.adie = (a >> 16) == 0x6631 ? 0x6631 : (b >> 16) == 0x6635 ? 0x6635 : 0;
+		say("detect: a-die spi 0xb024 -> 0x%08x, 0xb02c -> 0x%08x: %s\n", a, b, m55.adie == 0x6631 ?
+		    "MT6631 (firmware *_1b_1*)" : m55.adie == 0x6635 ? "MT6635 (firmware *_1c_1*)" :
+		    "no answer (an MT6635 needs VCN13 1.3 V on to answer: not tried)");
+	}
+	rmw(CONN_ADIE_CTL, 1u << 0, 0);
+off:
+	if (rd(M55_SPM_CONN_PWR_CON) & (PWR_ON | PWR_ON_2ND)) {
+		m55_power_off(out, len, &o);
+	}
+	m55_pinmux_restore();
+rails:
+	m55_pmic_restore(out, len, &o);
+	return o;
+}
+
+/*
+ * LK's device tree, as LK2 handed it to Android's kernel: at the vendor_boot header's dtb_addr (0x47c80000 on devonn's
+ * stock vendor_boot, outside XNU's RAM and left alone). LK fills consys@18002000's emi-addr with the CONNSYS memory it
+ * reserved (emi-max-addr 0x80000000) and opened in the EMI MPU for CONN ("MPU-in-lk"), and wifi@18000000's likewise.
+ * Read through ml_phys_read (device mapping), the magic checked first.
+ */
+#define M55_LK_FDT              0x47c80000ull
+
+static uint32_t
+m55_fdt_word(uint64_t off)                      /* big-endian word at a 4-aligned offset */
+{
+	return __builtin_bswap32(rd(M55_LK_FDT + off));
+}
+
+static uint8_t
+m55_fdt_byte(uint64_t off)
+{
+	return (uint8_t)(rd(M55_LK_FDT + (off & ~3ull)) >> (8 * (off & 3)));
+}
+
+static bool
+m55_fdt_streq(uint64_t off, const char *s, bool prefix)
+{
+	size_t i = 0;
+	for (; s[i]; i++) {
+		if (m55_fdt_byte(off + i) != (uint8_t)s[i]) {
+			return false;
+		}
+	}
+	return prefix || m55_fdt_byte(off + i) == 0;
+}
+
+/* The u64 value (1 or 2 cells) of property `prop' of the first node whose name starts with `node', or false. */
+static bool
+m55_fdt_find(const char *node, const char *prop, uint64_t *val)
+{
+	if (m55_fdt_word(0) != 0xd00dfeed) {
+		return false;
+	}
+	uint32_t total = m55_fdt_word(4), so = m55_fdt_word(8), str = m55_fdt_word(12);
+	if (total > 0x200000 || so >= total || str >= total) {
+		return false;
+	}
+	uint64_t p = so;
+	bool in = false;
+	int depth = 0, at = -1;
+	while (p + 4 <= total) {
+		uint32_t tok = m55_fdt_word(p);
+		p += 4;
+		if (tok == 1) {                         /* BEGIN_NODE name */
+			depth++;
+			if (at < 0 && m55_fdt_streq(p, node, true)) {
+				at = depth;
+				in = true;
+			}
+			while (m55_fdt_byte(p) != 0 && p < total) {
+				p++;
+			}
+			p = (p + 4) & ~3ull;
+		} else if (tok == 2) {                  /* END_NODE */
+			if (depth == at) {
+				return false;
+			}
+			depth--;
+		} else if (tok == 3) {                  /* PROP len nameoff value */
+			uint32_t len = m55_fdt_word(p), nameoff = m55_fdt_word(p + 4);
+			uint64_t v = p + 8;
+			p = (v + len + 3) & ~3ull;
+			if (in && depth == at && m55_fdt_streq(str + nameoff, prop, false) && (len == 4 || len == 8)) {
+				*val = len == 4 ? m55_fdt_word(v) : ((uint64_t)m55_fdt_word(v) << 32 | m55_fdt_word(v + 4));
+				return true;
+			}
+		} else if (tok == 4) {                  /* NOP */
+		} else {
+			return false;                   /* END or garbage */
+		}
+	}
+	return false;
+}
+
+/*
+ * LK's /reserved-memory children (reg with 2 + 2 cells): listed (needle NULL), or the first whose name contains
+ * `needle' into *base / *size (returns o + 1 when found, o otherwise; nothing is printed then).
+ */
+static size_t
+m55_fdt_reserved(const char *needle, uint64_t *base, uint64_t *size, char *out, size_t len, size_t o)
+{
+	uint32_t total = m55_fdt_word(4), so = m55_fdt_word(8), str = m55_fdt_word(12);
+	uint64_t p = so, name = 0;
+	int depth = 0, rm = -1;
+	while (p + 4 <= total) {
+		uint32_t tok = m55_fdt_word(p);
+		p += 4;
+		if (tok == 1) {
+			depth++;
+			name = p;
+			if (rm < 0 && depth == 2 && m55_fdt_streq(p, "reserved-memory", false)) {
+				rm = depth;
+			}
+			while (m55_fdt_byte(p) != 0 && p < total) {
+				p++;
+			}
+			p = (p + 4) & ~3ull;
+		} else if (tok == 2) {
+			if (depth == rm) {
+				break;
+			}
+			depth--;
+		} else if (tok == 3) {
+			uint32_t plen = m55_fdt_word(p), nameoff = m55_fdt_word(p + 4);
+			uint64_t v = p + 8;
+			p = (v + plen + 3) & ~3ull;
+			if (rm > 0 && depth == rm + 1 && plen >= 16 && m55_fdt_streq(str + nameoff, "reg", false)) {
+				char n[40];
+				unsigned k = 0;
+				for (; k < sizeof(n) - 1 && m55_fdt_byte(name + k); k++) {
+					n[k] = (char)m55_fdt_byte(name + k);
+				}
+				n[k] = 0;
+				uint64_t b = (uint64_t)m55_fdt_word(v) << 32 | m55_fdt_word(v + 4);
+				uint64_t z = (uint64_t)m55_fdt_word(v + 8) << 32 | m55_fdt_word(v + 12);
+				if (needle == NULL) {
+					say("lkdt: reserved 0x%09llx-0x%09llx %s\n", b, b + z, n);
+				} else if (strnstr(n, needle, sizeof(n)) != NULL) {
+					*base = b;
+					*size = z;
+					return o + 1;
+				}
+			}
+		} else if (tok != 4) {
+			break;
+		}
+	}
+	return o;
+}
+
+static size_t
+m55_lkdt(char *out, size_t len, size_t o)
+{
+	uint64_t ca = 0, cs = 0, wa = 0, ws = 0;
+	if (m55_fdt_word(0) != 0xd00dfeed) {
+		say("lkdt: no FDT magic at 0x%llx (0x%08x)\n", M55_LK_FDT, m55_fdt_word(0));
+		return o;
+	}
+	bool c = m55_fdt_find("consys@18002000", "emi-addr", &ca) && m55_fdt_find("consys@18002000", "emi-size", &cs);
+	bool w = m55_fdt_find("wifi@18000000", "emi-addr", &wa) && m55_fdt_find("wifi@18000000", "emi-size", &ws);
+	say("lkdt: LK's tree at 0x%llx, %u bytes; consys emi %s 0x%llx + 0x%llx; wifi emi %s 0x%llx + 0x%llx\n", M55_LK_FDT,
+	    m55_fdt_word(4), c ? "at" : "NOT FOUND", ca, cs, w ? "at" : "NOT FOUND", wa, ws);
+	return m55_fdt_reserved(NULL, NULL, NULL, out, len, o);
+}
+
+/* mtk_wcn_consys_hw_reg_ctrl(1) with mt6855.c's ops, MT6631 A-die */
+static size_t
+m55_on(char *out, size_t len, size_t o)
+{
+	if (vw.on || m55_powered()) {
+		say("on: CONN is already powered (wifi status / wifi off)\n");
+		return o;
+	}
+	if (!m55_spmi_check("on", out, len, &o)) {
+		return o;
+	}
+	if (m55.adie == 0) {
+		o = m55_detect(out, len, o);
+	}
+	if (m55.adie != 0x6631) {
+		say("on: A-die %s: only the MT6631's rails are done here\n", m55.adie ? "MT6635" : "unknown");
+		return o;
+	}
+	mt6631_wifi_wide = 1;                   /* XNU's RAM is all above 4 GiB here; the remap and WFDMA take 36 bits */
+	{
+		/* LK's CONNSYS memory (below 2 GiB, open to CONN in the EMI MPU), unless mp_wifi_emi_lk=0 */
+		uint64_t lkpa = 0, lksz = 0;
+		uint32_t useLK = 1;
+		PE_parse_boot_argn("mp_wifi_emi_lk", &useLK, sizeof(useLK));
+		if (useLK && m55_fdt_find("consys@18002000", "emi-addr", &lkpa) &&
+		    m55_fdt_find("consys@18002000", "emi-size", &lksz) && lkpa != 0 && lksz >= EMI_SIZE) {
+			vw.emi = mt6631_wifi_emi_fixed(lkpa, EMI_SIZE);
+			say("on: LK's CONNSYS memory 0x%llx + 0x%llx%s\n", lkpa, lksz, vw.emi ? "" : ": MAPPING FAILED");
+			if (vw.emi != NULL) {
+				vw.emiPA = lkpa;
+			}
+		}
+	}
+	if (vw.emi == NULL) {
+		vw.emi = mt6631_wifi_emi_alloc(EMI_SIZE, &vw.emiPA);
+	}
+	{
+		/* the WFDMA rings and buffers (wifi_fw's DMA_SIZE, 0x48000) in LK's Wi-Fi memory, unless mp_wifi_dma_lk=0 */
+		uint64_t wpa = 0, wsz = 0;
+		uint32_t useLK = 1;
+		PE_parse_boot_argn("mp_wifi_dma_lk", &useLK, sizeof(useLK));
+		if (useLK && !(m55_fdt_find("wifi@18000000", "emi-addr", &wpa) && wpa != 0 &&
+		    m55_fdt_find("wifi@18000000", "emi-size", &wsz))) {
+			/* LK leaves wifi's emi-addr 0 but reserves it: "mblock-40-shared-dma-pool_wifi-reserve-" (6 MiB) */
+			char junk[8];
+			if (m55_fdt_word(0) != 0xd00dfeed || m55_fdt_reserved("wifi-reserve", &wpa, &wsz, junk, 0, 0) == 0) {
+				wpa = 0;
+			}
+		}
+		if (useLK && wpa != 0 && wsz >= 0x48000 && wpa + 0x48000 <= 0xc0000000ull) {
+			uint32_t msz = (wsz >= 0x100000 && wpa + 0x100000 <= 0xc0000000ull) ? 0x100000 : 0x48000;   /* DMA_BIG */
+			void *d = mt6631_wifi_dma_fixed(wpa, msz);
+			say("on: LK's Wi-Fi memory 0x%llx + 0x%llx for the WFDMA%s\n", wpa, wsz, d ? "" : ": MAPPING FAILED");
+		}
+	}
+	if (vw.emi == NULL) {
+		say("on: no contiguous 5 MiB for the EMI window\n");
+		return o;
+	}
+	for (uint32_t i = 0; i < EMI_SIZE / 8; i++) {          /* 8-byte stores: no DC ZVA on a mapping of LK's memory */
+		((volatile uint64_t *)vw.emi)[i] = 0;
+	}
+	mt6631_wifi_emi_flush(0, EMI_SIZE);
+	say("on: EMI window PA 0x%llx (%s aligned), MCU sees it at 0x%08x\n", vw.emiPA,
+	    (vw.emiPA & 0xffffff) == 0 ? "16 MiB" : "64 KiB", EMI_CONN_BASE);
+	if (load_patch(m55_name(0), 0x000000, 0x88320, out, len, &o) ||
+	    load_patch(m55_name(1), 0x170000, 0x88300, out, len, &o) ||
+	    load_patch(m55_name(2), 0x2a0000, 0x88310, out, len, &o)) {
+		return o;
+	}
+	rmw(INFRA_EMI_MAPPING, 0xfffff, (uint32_t)(vw.emiPA >> 16));    /* consys_emi_set_remapping_reg */
+	rmw(M55_EMI_GPS_MAPPING, 0xfffff, 0x1c00);
+	rmw(INFRA_PERI_MAPPING, 0xfffff, 0x1000);
+	m55.rc = rd(M55_SRCLKEN_RC_CFG1) & 1;
+	m55.nsaved = 0;
+	vw.on = true;                           /* from here "wifi off" undoes everything */
+	int e = m55_rails_on(out, len, &o);
+	say("on: rails %s (rc mode %u)\n", e ? "FAILED" : "on", m55.rc);
+	if (e) {
+		goto fail;
+	}
+	m55_pinmux_on();
+	delay(150);
+	if (m55_vcn28_on(out, len, &o) != 0) {
+		goto fail;
+	}
+	delay(300);
+	o = m55_rail_status(out, len, o);
+	if (!m55_power_on(out, len, &o)) {
+		goto fail;
+	}
+	delay(10);
+	if (!m55_chipid("on", out, len, &o)) {
+		goto fail;
+	}
+	rmw(CONN_MCU_EMI_SLPPROT, 1u << 0, 1u << 0);           /* EMI HW mode */
+	wr(CONN_BT_EMI_ENTRY, EMI_CONN_BASE + 0x170000);        /* EMI entries */
+	wr(CONN_WF_EMI_ENTRY, EMI_CONN_BASE + 0x2a0000);
+	m55_xo();
+	rmw(M55_CONN_ON_RSV, 1u << 8, 1u << 8);                 /* A-die = MT6631 */
+	wr(CONN_BUSHANGCR, 0x90000002);                         /* bus timeout */
+	rmw(M55_CONN_GPS_TIA, 0x6, 0x4);                        /* no apsrc_req when GPS reads the TIA */
+	rmw(M55_RGU_VCORE_SWSYSRST0, 0xff000020, 0x88000000);  /* CPU out of reset: ROM, then the patches */
+	rmw(M55_CONN_HIF_CFG_RSV, 1u << 7, 1u << 7);
+	{
+		bool idle = false;
+		uint32_t t;
+		for (t = 0; t < 41 && !(idle = rd(CONN_MCU_COM_REG0) == CONN_IDLE_MAGIC); t++) {
+			delay(6000);
+		}
+		say("on: MCU %s after ~%u ms: com_reg0 0x%08x, pc 0x%08x, dbg 0x%08x\n", idle ? "IDLE LOOP" :
+		    "NOT IDLE", t * 6, rd(CONN_MCU_COM_REG0), rd(CONN_MCU_PC), rd(CONN_MCU_DBG_216C));
+		if (!idle) {
+			say("on: pc samples:");
+			for (int i = 0; i < 8; i++) {
+				say(" %08x", rd(CONN_MCU_PC));
+				delay(1000);
+			}
+			mt6631_wifi_emi_flush(0x88000, 0x400);
+			const uint32_t *w = (const uint32_t *)(const void *)((const uint8_t *)vw.emi + 0x88000);
+			say("\non: EMI +0x88000: %08x %08x %08x %08x %08x %08x %08x %08x; +0x0: %08x %08x\n", w[0], w[1], w[2],
+			    w[3], w[4], w[5], w[6], w[7], ((const uint32_t *)vw.emi)[0], ((const uint32_t *)vw.emi)[1]);
+			say("on: left on for inspection (wifi status, peek); wifi off to power down\n");
+		}
+	}
+	delay(20000);
+	return o;
+fail:
+	return m55_off(out, len, o);
+}
+
+static size_t
+m55_off(char *out, size_t len, size_t o)
+{
+	if (!vw.on) {
+		say("off: not on (wifi on)\n");
+		return o;
+	}
+	lck_mtx_lock(&btif_mtx);
+	vw.wmt = false;
+	lck_mtx_unlock(&btif_mtx);
+	if (rd(M55_SPM_CONN_PWR_CON) & (PWR_ON | PWR_ON_2ND)) {
+		m55_power_off(out, len, &o);
+	}
+	m55_pinmux_restore();
+	m55_rails_off(out, len, &o);
+	vw.on = false;
+	wl_reset();
+	say("off: rails and pinmux restored; the EMI window stays allocated for the next \"wifi on\"\n");
+	return o;
+}
+
 /* ---- step 2b: WMT over STP/BTIF ---- */
 
 #define BTIF_BASE               0x1100c000
@@ -879,7 +1735,11 @@ btif_wake(void)
 static void
 btif_init(void)
 {
-	if (rd(INFRA_CG0_STA) & INFRA_CG0_BTIF) {
+	if (is6855()) {
+		if (rd(M55_PERAO_CG0_STA) & M55_PERAO_CG0_BTIF) {
+			wr(M55_PERAO_CG0_CLR, M55_PERAO_CG0_BTIF);
+		}
+	} else if (rd(INFRA_CG0_STA) & INFRA_CG0_BTIF) {
 		wr(INFRA_CG0_CLR, INFRA_CG0_BTIF);
 	}
 	wr(BTIF_FAKELCR, 0);
@@ -1000,6 +1860,56 @@ wmt_cmd(const char *what, const uint8_t *cmd, uint32_t clen, const uint8_t *want
 	return n;
 }
 
+static int read_file(const char *name, uint8_t *buf, uint32_t max);
+
+/*
+ * MT6855: wmt_ic_soc.c wmt_init_wifi_config, before the RF calibration: WMT_SOC_devonn_epa.cfg's wifi_config (the
+ * board's external PA / FEM table; wmt_conf.c picks that file for androidboot.device=devonn) as WMT test op 0x14:
+ * 01 02 <len 2> 14 <n> <n bytes>, answered 02 02 01 00 00. No file or no key: nothing sent.
+ */
+static void
+m55_wifi_config(char *out, size_t len, size_t *po)
+{
+	static uint8_t cfg[2048];
+	uint8_t cmd[6 + 128], ev[32];
+	size_t o = *po;
+	int n = read_file("WMT_SOC_devonn_epa.cfg", cfg, sizeof(cfg) - 1);
+	if (n <= 0) {
+		say("wmt: no %sWMT_SOC_devonn_epa.cfg (%d): no wifi_config sent\n", WIFI_FW_DIR, n);
+		*po = o;
+		return;
+	}
+	cfg[n] = 0;
+	const char *k = strnstr((const char *)cfg, "wifi_config=", (size_t)n);
+	uint32_t m = 0;
+	for (const char *h = k ? k + 12 : NULL; h != NULL && m < 128; h += 2, m++) {
+		int hi = h[0] >= '0' && h[0] <= '9' ? h[0] - '0' : h[0] >= 'A' && h[0] <= 'F' ? h[0] - 'A' + 10 :
+		    h[0] >= 'a' && h[0] <= 'f' ? h[0] - 'a' + 10 : -1;
+		int lo = h[1] >= '0' && h[1] <= '9' ? h[1] - '0' : h[1] >= 'A' && h[1] <= 'F' ? h[1] - 'A' + 10 :
+		    h[1] >= 'a' && h[1] <= 'f' ? h[1] - 'a' + 10 : -1;
+		if (hi < 0 || lo < 0) {
+			break;
+		}
+		cmd[6 + m] = (uint8_t)(hi << 4 | lo);
+	}
+	if (m < 2) {
+		say("wmt: no wifi_config in WMT_SOC_devonn_epa.cfg\n");
+		*po = o;
+		return;
+	}
+	cmd[0] = 0x01;
+	cmd[1] = 0x02;
+	cmd[2] = (uint8_t)(m + 2);
+	cmd[3] = (uint8_t)((m + 2) >> 8);
+	cmd[4] = 0x14;
+	cmd[5] = (uint8_t)m;
+	static const uint8_t done[] = { 0x02, 0x02, 0x01, 0x00, 0x00 };
+	char what[48];
+	snprintf(what, sizeof(what), "wifi_config (%u bytes)", m);
+	(void)wmt_cmd(what, cmd, 6 + m, done, sizeof(done), 1000, ev, sizeof(ev), out, len, &o);
+	*po = o;
+}
+
 static size_t
 wmt_up(char *out, size_t len, size_t o)
 {
@@ -1008,8 +1918,8 @@ wmt_up(char *out, size_t len, size_t o)
 		return o;
 	}
 	btif_init();
-	say("wmt: BTIF clock %s, LSR 0x%02x\n", (rd(INFRA_CG0_STA) & INFRA_CG0_BTIF) ? "STILL GATED" : "on",
-	    rd(BTIF_LSR) & 0xff);
+	say("wmt: BTIF clock %s, LSR 0x%02x\n", (is6855() ? (rd(M55_PERAO_CG0_STA) & M55_PERAO_CG0_BTIF) :
+	    (rd(INFRA_CG0_STA) & INFRA_CG0_BTIF)) ? "STILL GATED" : "on", rd(BTIF_LSR) & 0xff);
 	uint8_t ev[64];
 	/* wmt_core_hw_check: register read 0x80000008 (GEN_HCR) in mand mode */
 	static const uint8_t regrd[] = { 0x01, 0x08, 0x10, 0x00, 0x02, 0x01, 0x00, 0x01, 0x08, 0x00, 0x00, 0x80,
@@ -1041,22 +1951,29 @@ wmt_up(char *out, size_t len, size_t o)
 		return o;
 	}
 	static const uint8_t chipid[] = { 0x01, 0x02, 0x05, 0x00, 0x11, 0x81, 0x67, 0x00, 0x00 };
+	static const uint8_t chipid55[] = { 0x01, 0x02, 0x05, 0x00, 0x11, 0x55, 0x68, 0x00, 0x00 };     /* wmt_core.c 0x6855 */
 	static const uint8_t chipidEv[] = { 0x02, 0x02, 0x01, 0x00, 0x00 };
-	if (wmt_cmd("set chip id 0x6781", chipid, sizeof(chipid), chipidEv, sizeof(chipidEv), 1000, ev, sizeof(ev), out,
-	    len, &o) < 0) {
+	if (wmt_cmd(is6855() ? "set chip id 0x6855" : "set chip id 0x6781", is6855() ? chipid55 : chipid, sizeof(chipid),
+	    chipidEv, sizeof(chipidEv), 1000, ev, sizeof(ev), out, len, &o) < 0) {
 		return o;
 	}
 	static const uint8_t adie[] = { 0x01, 0x02, 0x01, 0x00, 0x12 };
 	static const uint8_t adieEv[] = { 0x02, 0x02, 0x05, 0x00, 0x00 };
 	(void)wmt_cmd("query a-die", adie, sizeof(adie), adieEv, sizeof(adieEv), 1000, ev, sizeof(ev), out, len, &o);
+	if (is6855()) {
+		m55_wifi_config(out, len, &o);
+	}
 	static const uint8_t cal[] = { 0x01, 0x14, 0x01, 0x00, 0x01 };
 	/* MT6781: 02 14 <len 0x22a> 00 01 + calibration data (0130 on the phone) */
 	static const uint8_t calEv[] = { 0x02, 0x14 };
 	int c = wmt_cmd("rf calibration", cal, sizeof(cal), calEv, sizeof(calEv), 5000, ev, sizeof(ev), out, len, &o);
-	/* wmt_ic_soc.c: the efuse PALDO (VCN28) goes off after the calibration */
-	mtk_pwrap_write_regulator(PMIC_VCN28_CON0, 0x1, 0x0);
+	/* wmt_ic_soc.c: the efuse PALDO (VCN28) goes off after the calibration (MT6855: consys_co_clock_type() is 0, so
+	 * mtk_wcn_consys_hw_efuse_paldo_ctrl does nothing there and VCN33_2 stays as "wifi on" set it) */
+	if (!is6855()) {
+		mtk_pwrap_write_regulator(PMIC_VCN28_CON0, 0x1, 0x0);
+	}
 	vw.wmt = c >= 0;
-	say("wmt: %s; VCN28 off. Next: wifi fw\n", c >= 0 ? "done" : "calibration FAILED");
+	say("wmt: %s%s. Next: wifi fw\n", c >= 0 ? "done" : "calibration FAILED", is6855() ? "" : "; VCN28 off");
 	return o;
 }
 
@@ -1192,10 +2109,13 @@ mt6631_bt_wake(void)
 #define TX0_N                   32              /* data ring: 32 entries at 0x41000, 2 KiB buffers in ring 3's area */
 #define TX0_BUF                 0x800
 #define RING_LEN(n)             ((n) == 0 ? TX0_N : RING_N)
-#define OFF_RX(n)               ((n) == 0 ? 0x0400u : 0x0500u)
+#define OFF_RX(n)               (wd.rxOff[n])   /* 0x400 / 0x500; RX ring 0 at 0x48000 with kern.mapple_wifi_rxring > 16 */
 #define OFF_TXBUF               0x01000u        /* ring 3 then ring 15 buffers: 16 x 4 KiB each */
-#define OFF_RXBUF(n)            ((n) == 1 ? 0x21000u : 0x31000u)
-#define WIFI_RAM_CODE           "WIFI_RAM_CODE_soc2_2_2_1.bin"
+#define OFF_RXBUF(n)            (wd.rxBufOff[n])        /* 0x31000 / 0x21000; 0x49000 for a big RX ring 0 */
+#define RXN(n)                  (wd.rxN[n])
+#define RXN_MAX                 128
+#define DMA_BIG                 0x100000        /* MT6855: LK's 6 MiB, mapped this far for a big RX ring 0 */
+#define WIFI_RAM_CODE           (is6855() ? m55_name(3) : "WIFI_RAM_CODE_soc2_2_2_1.bin")
 #define PDA_CHUNK               2048
 
 static struct {
@@ -1203,6 +2123,7 @@ static struct {
 	uint8_t *uva;                   /* the same memory mapped write-combined (uncached): the descriptors */
 	uint64_t pa;
 	uint32_t txIdx[16], rxIdx[2];
+	uint32_t rxN[2], rxOff[2], rxBufOff[2];
 	uint32_t rxGot[2], rxSkipped[2], rxSkipD1[2];
 	uint8_t  seq;
 } wd;
@@ -1243,6 +2164,30 @@ rx_mode(void)
 /* sysctl kern.mapple_wifi_rxholes: the resync steps over a hole of any length, not only one entry (frames in it are lost) */
 static int rx_holes;
 SYSCTL_INT(_kern, OID_AUTO, mapple_wifi_rxholes, CTLFLAG_RW | CTLFLAG_LOCKED, &rx_holes, 0, "");
+/* sysctl kern.mapple_wifi_rxring: entries of the data RX ring (16 default; 32, 64, 128), taken when the radio comes up */
+static int rx_ring = 16;
+SYSCTL_INT(_kern, OID_AUTO, mapple_wifi_rxring, CTLFLAG_RW | CTLFLAG_LOCKED, &rx_ring, 0, "");
+/*
+ * Throughput and robustness switches (old behaviour by default), read at each join unless said otherwise:
+ * kern.mapple_wifi_ampdu   bits: 0x1 TX A-MPDU (STA record ucTxAmpdu; off since 0153's stall), 0x2 RX block ack
+ *                          (ucRxAmpdu + ucRxBaSize kern.mapple_wifi_basize) with host reordering (EVENT_RX_ADDBA)
+ * kern.mapple_wifi_basize  RX BA window offered (default 32; at most 64)
+ * kern.mapple_wifi_rotime  ms a hole in the reorder window is waited for (default 50)
+ * kern.mapple_wifi_poll    0 old (2 ms sleep when connected), 1 adaptive: no sleep while RX/TX made progress,
+ *                          256 packets per pass, 1 ms idle (live)
+ * kern.mapple_wifi_ps      CMD_POWER_SAVE_MODE after a join / "wifi resta": 0 CAM (old), 1 max PSP, 2 fast PSP
+ * kern.mapple_wifi_bgscan  1 (old) scans while connected go to the firmware, 0 answered from the last results (live)
+ * kern.mapple_wifi_rejoin  1: after an involuntary loss (deauth, beacon timeout) the driver rejoins the same network
+ *                          itself, 3 tries 3 s apart, unless wifid asks for a join or leave first (default 0)
+ */
+static int ampdu_var, ba_size = 32, ro_ms = 50, poll_var, ps_mode, bg_scan = 1, rejoin_var;
+SYSCTL_INT(_kern, OID_AUTO, mapple_wifi_ampdu, CTLFLAG_RW | CTLFLAG_LOCKED, &ampdu_var, 0, "");
+SYSCTL_INT(_kern, OID_AUTO, mapple_wifi_basize, CTLFLAG_RW | CTLFLAG_LOCKED, &ba_size, 0, "");
+SYSCTL_INT(_kern, OID_AUTO, mapple_wifi_rotime, CTLFLAG_RW | CTLFLAG_LOCKED, &ro_ms, 0, "");
+SYSCTL_INT(_kern, OID_AUTO, mapple_wifi_poll, CTLFLAG_RW | CTLFLAG_LOCKED, &poll_var, 0, "");
+SYSCTL_INT(_kern, OID_AUTO, mapple_wifi_ps, CTLFLAG_RW | CTLFLAG_LOCKED, &ps_mode, 0, "");
+SYSCTL_INT(_kern, OID_AUTO, mapple_wifi_bgscan, CTLFLAG_RW | CTLFLAG_LOCKED, &bg_scan, 0, "");
+SYSCTL_INT(_kern, OID_AUTO, mapple_wifi_rejoin, CTLFLAG_RW | CTLFLAG_LOCKED, &rejoin_var, 0, "");
 
 /* RX entry i of ring r is done with (copied out or stepped over): rearm it and give it back to the DMA */
 static void
@@ -1275,11 +2220,32 @@ wfdma_setup(void)
 	bzero(wd.va, DMA_SIZE);
 	mt6631_wifi_dma_flush(0, DMA_SIZE);               /* before any descriptor goes in through wd.uva */
 	static const uint32_t tx[] = { 0, 1, 3, 15 };
+	wd.rxN[0] = wd.rxN[1] = RING_N;
+	wd.rxOff[0] = 0x0400;
+	wd.rxOff[1] = 0x0500;
+	wd.rxBufOff[0] = 0x31000;
+	wd.rxBufOff[1] = 0x21000;
+	if (rx_ring > RING_N) {
+		/* kern.mapple_wifi_rxring: the data ring (0) past DMA_SIZE, if the DMA memory reaches that far */
+		uint32_t n = rx_ring >= RXN_MAX ? RXN_MAX : rx_ring >= 64 ? 64 : 32;
+		uint64_t pa = 0;
+		if (mt6631_wifi_dma_alloc(0x49000 + BUF_SZ * n, &pa) == wd.va && pa == wd.pa) {
+			bzero(wd.va + DMA_SIZE, 0x1000 + BUF_SZ * n);
+			mt6631_wifi_dma_flush(DMA_SIZE, 0x1000 + BUF_SZ * n);
+			wd.rxN[0] = n;
+			wd.rxOff[0] = DMA_SIZE;
+			wd.rxBufOff[0] = DMA_SIZE + 0x1000;
+		} else {
+			printf("WIFI: rx ring %d: the DMA memory is too small, 16 entries\n", rx_ring);
+		}
+	}
+	printf("WIFI: rx ring 0: %u entries at +0x%x\n", wd.rxN[0], wd.rxOff[0]);
 	for (unsigned r = 0; r < 2; r++) {
-		for (uint32_t i = 0; i < RING_N; i++) {
+		for (uint32_t i = 0; i < RXN(r); i++) {
 			uint32_t *d = desc(OFF_RX(r), i);
 			d[0] = (uint32_t)(wd.pa + OFF_RXBUF(r) + BUF_SZ * i);
 			d[1] = (uint32_t)RX_BUF_LEN << 16;
+			d[2] = (uint32_t)((wd.pa + OFF_RXBUF(r) + BUF_SZ * i) >> 32) & 0xf;     /* SDPtr1: PA[35:32] */
 		}
 	}
 	mt6631_wifi_dma_flush(0, DMA_SIZE);
@@ -1297,8 +2263,8 @@ wfdma_setup(void)
 	for (unsigned r = 0; r < 2; r++) {
 		wr(WF_RX_RING(r) + 0, (uint32_t)(wd.pa + OFF_RX(r)));
 		wr(WF_RX_EXT(r), (uint32_t)(wd.pa >> 32));
-		wr(WF_RX_RING(r) + 4, RING_N);
-		wr(WF_RX_RING(r) + 8, RING_N - 1);
+		wr(WF_RX_RING(r) + 4, RXN(r));
+		wr(WF_RX_RING(r) + 8, RXN(r) - 1);
 		wd.rxIdx[r] = 0;
 	}
 	wr(WF_INT_MSK, 0);
@@ -1346,7 +2312,7 @@ wfdma_rx(uint32_t r, uint8_t *out, uint32_t max, uint32_t us)
 			mt6631_wifi_dma_flush(boff, BUF_SZ);
 			memcpy(out, wd.va + boff, MIN(n, max));
 			rx_give_back(r, i);
-			wd.rxIdx[r] = (i + 1) % RING_N;
+			wd.rxIdx[r] = (i + 1) % RXN(r);
 			wd.rxGot[r]++;
 			return n ? n : 1;
 		}
@@ -1362,7 +2328,7 @@ wfdma_rx(uint32_t r, uint8_t *out, uint32_t max, uint32_t us)
 		__builtin_arm_dmb(0xf);                 /* the DMA index before the descriptors */
 	}
 	bool later = false;
-	for (uint32_t k = (i + 1) % RING_N; didx != i && k != didx && !later; k = (k + 1) % RING_N) {
+	for (uint32_t k = (i + 1) % RXN(r); didx != i && k != didx && !later; k = (k + 1) % RXN(r)) {
 		later = (desc_d1(OFF_RX(r), k) & DESC_DMADONE) != 0;
 		if (!rx_holes) {
 			break;                          /* only the next entry */
@@ -1373,21 +2339,21 @@ wfdma_rx(uint32_t r, uint8_t *out, uint32_t max, uint32_t us)
 		wd.rxSkipD1[r] = d[1];
 		if ((rx_mode() & 2) && wd.rxSkipped[r] <= 16) {
 			/* the ring's done bits as read, then after invalidating every line: D done, . empty */
-			char seen[RING_N + 1], fresh[RING_N + 1];
-			for (uint32_t k = 0; k < RING_N; k++) {
+			char seen[RXN_MAX + 1], fresh[RXN_MAX + 1];
+			for (uint32_t k = 0; k < RXN(r); k++) {
 				seen[k] = (desc(OFF_RX(r), k)[1] & DESC_DMADONE) ? 'D' : '.';
 			}
-			flush_dcache((vm_offset_t)(wd.va + OFF_RX(r)), 16 * RING_N, FALSE);
-			for (uint32_t k = 0; k < RING_N; k++) {
+			flush_dcache((vm_offset_t)(wd.va + OFF_RX(r)), 16 * RXN(r), FALSE);
+			for (uint32_t k = 0; k < RXN(r); k++) {
 				fresh[k] = (desc(OFF_RX(r), k)[1] & DESC_DMADONE) ? 'D' : '.';
 			}
-			seen[RING_N] = fresh[RING_N] = 0;
+			seen[RXN(r)] = fresh[RXN(r)] = 0;
 			printf("WIFI: rx%u skip %u at %u: didx %u cidx %u, taken %u, d1 %08x next %08x; read %s, fresh %s\n", r,
 			    wd.rxSkipped[r], i, didx, rd(WF_RX_RING(r) + 8) & 0xfff, wd.rxGot[r], d[1],
-			    desc(OFF_RX(r), (i + 1) % RING_N)[1], seen, fresh);
+			    desc(OFF_RX(r), (i + 1) % RXN(r))[1], seen, fresh);
 		}
 		rx_give_back(r, i);
-		wd.rxIdx[r] = (i + 1) % RING_N;
+		wd.rxIdx[r] = (i + 1) % RXN(r);
 	}
 	return 0;
 }
@@ -1600,6 +2566,8 @@ static struct {
 	uint8_t  scanSeq, scanGen;
 	uint64_t scanDeadline;
 	uint32_t nbss, frames, dataFrames, events;
+	uint8_t  phy[12], phyLen;
+	uint16_t cc;                    /* NVRAM country code, two letters */       /* NIC capability tag 8 (CAP_PHY_CAP): ht vht 5g bw nss dbdc txldpc rxldpc txstbc rxstbc path */
 	struct wl_bss bss[WL_MAX_BSS];
 } wl;
 
@@ -1666,6 +2634,7 @@ rx_rssi(const uint8_t *b)
 static void wifi_frame(const uint8_t *b, uint32_t n, uint32_t foff, int kind);     /* scan table, join, EAPOL */
 static void wifi_event(const uint8_t *ev, uint32_t got);                            /* scan done, beacon loss */
 static void tx_report(const uint8_t *b, uint32_t n);                                /* TX ring 0 tokens */
+static void tx_done(const uint8_t *d, uint32_t n);                                  /* EVENT_ID_TX_DONE (TX status) */
 
 /* Next packet from RX ring 1, then RX ring 0, within us microseconds; frames and data go to wifi_frame(). */
 static uint32_t
@@ -1811,8 +2780,14 @@ wifi_cap(char *out, size_t len, size_t o)
 			say("cap: MAC from efuse\n");
 			break;
 		case 0x8:
-			say("cap: phy: HT %u VHT %u 5 GHz %u max bandwidth %u (0=20 1=40 2=80), nss %u, LDPC %u\n", d[0], d[1],
-			    d[2], d[3], blen > 4 ? d[4] : 0, blen > 5 ? d[5] : 0);
+			/* CAP_PHY_CAP (nic_cmd_event.h): gen4m's nicCfgChipCapPhyCap ANDs TX LDPC / TX STBC into its settings */
+			wl.phyLen = (uint8_t)MIN(blen, (uint32_t)sizeof(wl.phy));
+			memcpy(wl.phy, d, wl.phyLen);
+			say("cap: phy: HT %u VHT %u 5 GHz %u max bandwidth %u (0=20 1=40 2=80), nss %u, dbdc %u, LDPC tx %u rx %u, "
+			    "STBC tx %u rx %u, path 0x%x\n", d[0], d[1], d[2], d[3], blen > 4 ? d[4] : 0, blen > 5 ? d[5] : 0,
+			    blen > 6 ? d[6] : 0, blen > 7 ? d[7] : 0, blen > 8 ? d[8] : 0, blen > 9 ? d[9] : 0, blen > 10 ? d[10] : 0);
+			printf("WIFI: phy cap: nss %u, LDPC tx %u rx %u, STBC tx %u rx %u, path 0x%x\n", blen > 4 ? d[4] : 0,
+			    blen > 6 ? d[6] : 0, blen > 7 ? d[7] : 0, blen > 8 ? d[8] : 0, blen > 9 ? d[9] : 0, blen > 10 ? d[10] : 0);
 			break;
 		case 0x14:
 			say("cap: a-die version: chip 0x%04x eco %u\n", d[0] | d[1] << 8, d[2]);
@@ -1838,9 +2813,12 @@ wifi_cap(char *out, size_t len, size_t o)
 #define CID_SET_NVRAM_SETTINGS  0x48
 #define EID_SCAN_DONE           0x0d
 #define EID_BSS_BEACON_TIMEOUT  0x13
+#define EID_TX_DONE             0x0f
+#define EID_RX_ADDBA            0x0a            /* the firmware answered the AP's ADDBA: host reordering for the TID */
+#define EID_RX_DELBA            0x0b            /* EVENT_TX_DONE: answer to a TXD with a PID and TXS-to-MCU */
 #define NVRAM_SIZE              2048
 #define NVRAM_FILE              "WIFI"                          /* nvdata APCFG/APRDEB/WIFI (the installer: connsys/WIFI) */
-#define NVRAM_DEFAULT           "stWifiCfgDefault_6631.bin"     /* vendor default (MAC zero) */
+#define NVRAM_DEFAULT           (is6855() ? m55_name(4) : "stWifiCfgDefault_6631.bin")     /* vendor default (MAC zero) */
 
 static int
 read_file(const char *name, uint8_t *buf, uint32_t max)
@@ -1904,6 +2882,7 @@ wifi_init(char *out, size_t len, size_t o)
 	mt6631_wifi_mac(wl.mac);
 	memcpy(nv + 4, wl.mac, 6);
 	uint16_t cc = (uint16_t)(nv[10] << 8 | nv[11]);
+	wl.cc = cc;
 	say("init: NVRAM %s (version 0x%04x)%s, country %c%c\n", src, nv[0] | nv[1] << 8,
 	    factory ? ", factory MAC replaced by en0's" : "", nv[10] ? nv[10] : '0', nv[11] ? nv[11] : '0');
 
@@ -2171,9 +3150,205 @@ join_frame(__unused const uint8_t *b, const uint8_t *f, uint32_t flen)
 
 static void sta_eapol(const uint8_t *eth, uint32_t len);
 
-/* An 802.3 data frame from the AP: EAPOL to the supplicant, the rest to en0 (after vw_unlock()). */
+/* The first data frames each way (DA, SA, ethertype, length; rx with the RX descriptor's first words). */
 static void
-data_rx(const uint8_t *eth, uint32_t len)
+dbg_eth(const char *dir, const uint8_t *e, uint32_t len, const uint8_t *rxd)
+{
+	static uint32_t nrx, ntx;
+	uint32_t *n = dir[0] == 'r' ? &nrx : &ntx;
+	if (len < 14 || (*n)++ >= 24) {
+		return;
+	}
+	printf("WIFI: %s data %02x:%02x:%02x:%02x:%02x:%02x <- %02x:%02x:%02x:%02x:%02x:%02x type %02x%02x len %u", dir,
+	    e[0], e[1], e[2], e[3], e[4], e[5], e[6], e[7], e[8], e[9], e[10], e[11], e[12], e[13], len);
+	if (rxd) {
+		printf(" rxd %08x %08x %08x %08x", *(const uint32_t *)rxd, *(const uint32_t *)(rxd + 4),
+		    *(const uint32_t *)(rxd + 8), *(const uint32_t *)(rxd + 12));
+	}
+	printf("\n");
+}
+
+/* An 802.3 data frame from the AP: EAPOL to the supplicant, the rest to en0 (after vw_unlock()). */
+/* One received 802.3 frame as an mbuf (a 2 KiB cluster, lengths set explicitly; mt6631_wlan_input strips 14 bytes). */
+static mbuf_t
+eth_mbuf(const uint8_t *eth, uint32_t len)
+{
+	mbuf_t m = NULL;
+	if (mbuf_gethdr(MBUF_DONTWAIT, MBUF_TYPE_DATA, &m) != 0) {
+		return NULL;
+	}
+	if (mbuf_mclget(MBUF_DONTWAIT, MBUF_TYPE_DATA, &m) != 0 || !(mbuf_flags(m) & MBUF_EXT) || mbuf_maxlen(m) < len) {
+		mbuf_freem(m);
+		return NULL;
+	}
+	memcpy(mbuf_data(m), eth, len);
+	mbuf_setlen(m, len);
+	mbuf_pkthdr_setlen(m, len);
+	return m;
+}
+
+/* to the stack (after vw_mtx is dropped) */
+static void
+rx_queue(mbuf_t m)
+{
+	if (vn.rxTail) {
+		mbuf_setnextpkt(vn.rxTail, m);
+	} else {
+		vn.rxHead = m;
+	}
+	vn.rxTail = m;
+	sj.rx++;
+}
+
+/*
+ * RX block ack, host reordering (gen4m qmProcessPktWithReordering, simplified): per TID a window of up to 64
+ * sequence numbers from EVENT_RX_ADDBA's SSN; frames in order go up at once, the others wait in their slot until the
+ * hole fills, the window moves past them, or kern.mapple_wifi_rotime ms pass.
+ */
+#define RO_SLOTS                64
+static struct {
+	bool     on;
+	uint16_t head, win;
+	uint32_t held;
+	uint64_t since;                 /* mach time the oldest held frame waits from */
+	mbuf_t   slot[RO_SLOTS];
+} ro[8];
+static struct {
+	uint32_t adds, dels, inorder, held, released, timeouts, dups, old, jumps, bars;
+} ros;
+
+static void
+ro_release(uint32_t tid, uint16_t upto)        /* every slot before `upto` goes up (held ones), head = upto */
+{
+	while (ro[tid].head != upto) {
+		mbuf_t *sl = &ro[tid].slot[ro[tid].head % RO_SLOTS];
+		if (*sl) {
+			rx_queue(*sl);
+			*sl = NULL;
+			ro[tid].held--;
+			ros.released++;
+		}
+		ro[tid].head = (ro[tid].head + 1) & 0xfff;
+	}
+}
+
+static void
+ro_drain(uint32_t tid)                          /* then the consecutive held frames from head */
+{
+	mbuf_t *sl;
+	while (*(sl = &ro[tid].slot[ro[tid].head % RO_SLOTS]) != NULL) {
+		rx_queue(*sl);
+		*sl = NULL;
+		ro[tid].held--;
+		ros.released++;
+		ro[tid].head = (ro[tid].head + 1) & 0xfff;
+	}
+	ro[tid].since = ro[tid].held ? mach_absolute_time() : 0;
+}
+
+static void
+ro_flush(uint32_t tid)                          /* everything held goes up in order; the session stays */
+{
+	for (uint32_t k = 0; k < RO_SLOTS && ro[tid].held; k++) {
+		ro_release(tid, (ro[tid].head + 1) & 0xfff);
+	}
+	ro[tid].since = 0;
+}
+
+static void
+ro_reset(void)                                  /* a new join: sessions gone, held frames dropped */
+{
+	for (uint32_t t = 0; t < 8; t++) {
+		for (uint32_t k = 0; k < RO_SLOTS; k++) {
+			if (ro[t].slot[k]) {
+				mbuf_freem(ro[t].slot[k]);
+			}
+		}
+	}
+	bzero(ro, sizeof(ro));
+}
+
+static void
+ro_input(uint32_t tid, uint16_t sn, mbuf_t m)
+{
+	uint16_t dist = (sn - ro[tid].head) & 0xfff;
+	if (dist >= 2048) {
+		ros.old++;                              /* behind the window: a retransmission already handled */
+		mbuf_freem(m);
+		return;
+	}
+	if (dist >= ro[tid].win) {                      /* past the window: move it so sn is its last slot */
+		ros.jumps++;
+		ro_release(tid, (sn - ro[tid].win + 1) & 0xfff);
+		ro_drain(tid);
+		dist = (sn - ro[tid].head) & 0xfff;
+	}
+	if (dist == 0) {
+		ros.inorder++;
+		rx_queue(m);
+		ro[tid].head = (ro[tid].head + 1) & 0xfff;
+		ro_drain(tid);
+		return;
+	}
+	mbuf_t *sl = &ro[tid].slot[sn % RO_SLOTS];
+	if (*sl) {
+		ros.dups++;
+		mbuf_freem(m);
+		return;
+	}
+	*sl = m;
+	ro[tid].held++;
+	ros.held++;
+	if (!ro[tid].since) {
+		ro[tid].since = mach_absolute_time();
+	}
+}
+
+static void
+ro_timers(void)
+{
+	uint64_t now = mach_absolute_time();
+	for (uint32_t t = 0; t < 8; t++) {
+		if (ro[t].held && ro[t].since && now - ro[t].since > ms_abs((uint32_t)MAX(ro_ms, 1))) {
+			ros.timeouts++;
+			while (ro[t].slot[ro[t].head % RO_SLOTS] == NULL) {     /* skip the hole up to the next held frame */
+				ro[t].head = (ro[t].head + 1) & 0xfff;
+			}
+			ro_drain(t);
+		}
+	}
+}
+
+/* EVENT_RX_ADDBA (STA record, dialog token, BA parameter set, timeout, SSN control) / EVENT_RX_DELBA (STA, TID) */
+static void
+ro_event(bool add, const uint8_t *d)
+{
+	if (add) {
+		uint16_t par = (uint16_t)(d[2] | d[3] << 8), ssc = (uint16_t)(d[6] | d[7] << 8);
+		uint32_t tid = (par >> 2) & 0xf, size = par >> 6;
+		if (tid >= 8) {
+			return;
+		}
+		ro_flush(tid);
+		ro[tid].on = true;
+		ro[tid].head = ssc >> 4;
+		ro[tid].win = (uint16_t)MAX(1u, MIN(size ? size : RO_SLOTS, (uint32_t)RO_SLOTS));
+		ros.adds++;
+		printf("WIFI: rx ba: TID %u on, SSN %u, window %u (AP asked %u)\n", tid, ro[tid].head, ro[tid].win, size);
+	} else {
+		uint32_t tid = d[1] & 0xf;
+		if (tid >= 8) {
+			return;
+		}
+		ro_flush(tid);
+		ro[tid].on = false;
+		ros.dels++;
+		printf("WIFI: rx ba: TID %u off\n", tid);
+	}
+}
+
+static void
+data_rx_sn(const uint8_t *eth, uint32_t len, int tid, int sn)
 {
 	if (len < 14) {
 		return;
@@ -2186,27 +3361,22 @@ data_rx(const uint8_t *eth, uint32_t len)
 		sj.rxDrops++;
 		return;
 	}
-	/* one mbuf with a 2 KiB cluster, lengths set explicitly (as mapple_usb.c; mt6631_wlan_input strips 14 bytes) */
-	mbuf_t m = NULL;
-	if (mbuf_gethdr(MBUF_DONTWAIT, MBUF_TYPE_DATA, &m) != 0) {
+	mbuf_t m = eth_mbuf(eth, len);
+	if (m == NULL) {
 		sj.rxDrops++;
 		return;
 	}
-	if (mbuf_mclget(MBUF_DONTWAIT, MBUF_TYPE_DATA, &m) != 0 || !(mbuf_flags(m) & MBUF_EXT) || mbuf_maxlen(m) < len) {
-		mbuf_freem(m);
-		sj.rxDrops++;
-		return;
-	}
-	memcpy(mbuf_data(m), eth, len);
-	mbuf_setlen(m, len);
-	mbuf_pkthdr_setlen(m, len);
-	if (vn.rxTail) {
-		mbuf_setnextpkt(vn.rxTail, m);
+	if (tid >= 0 && tid < 8 && sn >= 0 && ro[tid].on && !(eth[0] & 1)) {
+		ro_input((uint32_t)tid, (uint16_t)sn, m);
 	} else {
-		vn.rxHead = m;
+		rx_queue(m);
 	}
-	vn.rxTail = m;
-	sj.rx++;
+}
+
+static void
+data_rx(const uint8_t *eth, uint32_t len)
+{
+	data_rx_sn(eth, len, -1, -1);
 }
 
 /* RX dispatch for frames and data (called from rx_next). */
@@ -2217,7 +3387,14 @@ wifi_frame(const uint8_t *b, uint32_t n, uint32_t foff, int kind)
 	uint32_t total = MIN((uint32_t)(b[0] | b[1] << 8), n), flen = total - foff;
 	if (b[6] & 0x80) {                              /* translated to 802.3: DA, SA, type */
 		wl.dataFrames++;
-		data_rx(f, flen);
+		dbg_eth("rx", f, flen, b);
+		/* group 4 (first after the RXD): the original frame control, TA, sequence control, QoS control */
+		int tid = -1, sn = -1;
+		if ((b[3] & 0x10) && foff >= 36 && (b[20] & 0x8c) == 0x88) {
+			sn = (b[28] | b[29] << 8) >> 4;
+			tid = b[30] & 0xf;
+		}
+		data_rx_sn(f, flen, tid, sn);
 		return;
 	}
 	if (kind != PKT_FRAME && kind != PKT_DATA) {
@@ -2228,6 +3405,18 @@ wifi_frame(const uint8_t *b, uint32_t n, uint32_t foff, int kind)
 	}
 	wl.frames++;
 	uint8_t fc = f[0];
+	if (fc == 0x84 && flen >= 20) {                 /* block ack request: the window starts at its SSN */
+		uint32_t tid = (uint32_t)(f[17] >> 4);
+		ros.bars++;
+		if (tid < 8 && ro[tid].on) {
+			uint16_t ssn = (uint16_t)((f[18] | f[19] << 8) >> 4);
+			if (((ssn - ro[tid].head) & 0xfff) < 2048) {
+				ro_release(tid, ssn);
+				ro_drain(tid);
+			}
+		}
+		return;
+	}
 	if (fc == 0x80 || fc == 0x50) {
 		scan_frame(b, f, flen);
 		if (sj.state && memcmp(f + 16, sj.ap.bssid, 6) == 0) {
@@ -2238,6 +3427,14 @@ wifi_frame(const uint8_t *b, uint32_t n, uint32_t foff, int kind)
 		}
 	} else if ((fc & 0x0c) == 0) {
 		join_frame(b, f, flen);
+	} else if ((fc & 0x0c) == 0x08 && (f[1] & 0x40) && flen >= 24) {
+		/* protected and not decrypted by the hardware (no key / wrong key): dropped, the first ones logged */
+		static uint32_t undec;
+		if (undec++ < 12) {
+			printf("WIFI: rx undecrypted fc %02x%02x a1 %02x:%02x:%02x:%02x:%02x:%02x len %u rxd %08x %08x %08x %08x\n",
+			    f[0], f[1], f[4], f[5], f[6], f[7], f[8], f[9], flen, *(const uint32_t *)b, *(const uint32_t *)(b + 4),
+			    *(const uint32_t *)(b + 8), *(const uint32_t *)(b + 12));
+		}
 	} else if ((fc & 0x0c) == 0x08 && flen >= 24 + 8) {
 		/* 802.11 data not translated: LLC/SNAP AA AA 03 00 00 00 + type -> 802.3 (from the AP: to-DS 0) */
 		uint32_t h = 24 + ((fc & 0x80) ? 2 : 0);
@@ -2296,6 +3493,17 @@ wifi_event(const uint8_t *ev, uint32_t got)
 			wl.scanBusy = false;
 			wl.scanStatus = 0;
 			sta_scan_done_locked();
+		}
+		break;
+	case EID_RX_ADDBA:
+	case EID_RX_DELBA:
+		if (got >= 40) {
+			ro_event(e[4] == EID_RX_ADDBA, d);
+		}
+		break;
+	case EID_TX_DONE:
+		if (got > 32) {
+			tx_done(d, got - 32);
 		}
 		break;
 	case EID_BSS_BEACON_TIMEOUT:
@@ -2819,12 +4027,52 @@ static struct {
 	uint32_t ringFull, reused;
 	uint8_t  firstReport[16];       /* raw bytes of the first MSDU report (wifi sta) */
 	uint32_t reports, lost, full;
+	int      txsSeen;               /* kern.mapple_wifi_txs value the countdown was armed from */
+	uint32_t txsLeft;               /* data frames still to send with a PID (TX status from the firmware) */
+	uint8_t  pid;                   /* last PID, 1..127 */
+	uint16_t pidRate[128];          /* rate code the frame with that PID was queued with (0xffff = auto) */
+	uint32_t txsAsked, txsGot, txsLogged, txsStat[8];
+	uint16_t lastRate;              /* rate code of the last acknowledged frame with a TX status */
+	uint8_t  lastBw;
+	bool     haveRate;
 } tx0;
+
+/* Mbit/s of a TXD / TX status rate code (bw 0 = 20 MHz, 1 = 40), MCS index in *mcs (0xff: not HT) */
+static uint16_t
+rate_mbps(uint16_t rc, uint8_t bw, uint8_t *mcs)
+{
+	static const uint8_t cck[4] = { 1, 2, 5, 11 };
+	static const uint16_t ht20[8] = { 65, 130, 195, 260, 390, 520, 585, 650 };        /* x0.1, long GI */
+	uint32_t mode = (rc >> 6) & 7, idx = rc & 0x3f;
+	*mcs = 0xff;
+	if (mode == 0) {
+		return cck[idx & 3];
+	}
+	if (mode == 1) {
+		static const uint8_t ofdm[16] = { [0xb] = 6, [0xf] = 9, [0xa] = 12, [0xe] = 18, [0x9] = 24, [0xd] = 36,
+			                          [0x8] = 48, [0xc] = 54 };
+		return ofdm[idx & 0xf];
+	}
+	if (mode == 2 || mode == 3) {
+		*mcs = (uint8_t)idx;
+		uint32_t r = ht20[idx & 7] * ((idx >> 3) + 1);
+		if (bw == 1) {
+			r = r * 27 / 13;
+		}
+		if (rc & (1u << 14)) {
+			r = r * 10 / 9;
+		}
+		return (uint16_t)((r + 5) / 10);
+	}
+	return 0;
+}
 
 static void
 hw_reset(void)
 {
 	bzero(&tx0, sizeof(tx0));
+	tx0.txsSeen = -1;                       /* the TX status countdown re-arms at each join */
+	ro_reset();
 }
 
 static inline void
@@ -2926,9 +4174,74 @@ tx_report(const uint8_t *b, uint32_t n)
 	}
 }
 
+/*
+ * sysctl kern.mapple_wifi_txfix: 0 = data at auto rate (the WTBL's, from the firmware's rate adaptation), 1 = every data
+ * frame at the fixed management rate (as EAPOL), 2 = 1 and unprotected, 3 = every data frame at the fixed rate code
+ * kern.mapple_wifi_txrate (TXD DW6 [31:16]: rate [5:0], mode [8:6] 0 CCK 1 OFDM 2 HT 4 VHT, STBC bit 11, LDPC bit 13,
+ * short GI bit 14; 0x0080 = HT MCS 0, 0x0087 = HT MCS 7, 0x2080 = HT MCS 0 + LDPC, 0x0880 = HT MCS 0 + STBC).
+ */
+static int tx_fix = 0;                  /* auto rate: works since the STA record drops LDPC/STBC we cannot send (htcap 0x21), MCS 7 acked 25 Nov */
+SYSCTL_INT(_kern, OID_AUTO, mapple_wifi_txfix, CTLFLAG_RW | CTLFLAG_LOCKED, &tx_fix, 0, "");
+static int tx_rate = 0x0080;
+SYSCTL_INT(_kern, OID_AUTO, mapple_wifi_txrate, CTLFLAG_RW | CTLFLAG_LOCKED, &tx_rate, 0, "");
+/*
+ * sysctl kern.mapple_wifi_txs: the next N data frames carry a PID with TXS-to-MCU (TXD DW5), the firmware answers each
+ * with EVENT_TX_DONE (status 0 ok / 1 lifetime / 2 RTS / 3 no ACK / 4 aging / 5 flushed, TX count, final rate) and the
+ * first 48 are logged ("WIFI: txs ..."). Armed at each join and whenever the value changes (write 0, then N, to re-arm).
+ */
+static int tx_status = 24;
+SYSCTL_INT(_kern, OID_AUTO, mapple_wifi_txs, CTLFLAG_RW | CTLFLAG_LOCKED, &tx_status, 0, "");
+/*
+ * sysctl kern.mapple_wifi_txd (bits, data TXD variants): 0x1 BA disable (DW2 bit 29), 0x2 SPE_IDX_SEL = WTBL (DW7 bit 10)
+ */
+static int tx_dvar = 0;
+SYSCTL_INT(_kern, OID_AUTO, mapple_wifi_txd, CTLFLAG_RW | CTLFLAG_LOCKED, &tx_dvar, 0, "");
+/*
+ * sysctl kern.mapple_wifi_htcap (bits): what the STA record (CMD_UPDATE_STA_RECORD, state 3) passes of the AP's HT
+ * capabilities, read at each join or "wifi resta":
+ *   0x01 gen4m: drop LDPC (bit 0) and RX STBC (bits 8-9) when our NIC capability says we cannot transmit them
+ *        (rlmProcessAssocRsp with ucTxLdpc / ucTxStbc ANDed with CAP_PHY_CAP in nicCfgChipCapPhyCap); both when unknown
+ *   0x02 drop LDPC and RX STBC always
+ *   0x04 drop greenfield, short GI 20 and 40
+ *   0x08 MCS 0-7 only, no MCS 32
+ *   0x10 no HT at all: phy set OFDM/ERP only (the firmware's rate adaptation then uses legacy rates)
+ *   0x20 drop "40 MHz supported" and short GI 40 (gen4m drops the former for a 20 MHz BSS, rlm.c)
+ *   0x40 drop TX beamforming, ASEL and extended capabilities
+ */
+static int ht_var = 0x21;
+SYSCTL_INT(_kern, OID_AUTO, mapple_wifi_htcap, CTLFLAG_RW | CTLFLAG_LOCKED, &ht_var, 0, "");
+
+#define RATE_AUTO               0xffff
+
+/* EVENT_TX_DONE (nic_cmd_event.h): PID, status, SN, WLAN index, TX count, rate code, flag, TID, response rate,
+ * rate table index, bandwidth, TX power, flush reason, ... */
+static void
+tx_done(const uint8_t *d, uint32_t n)
+{
+	if (n < 16) {
+		return;
+	}
+	tx0.txsGot++;
+	tx0.txsStat[MIN(d[1], 7)]++;
+	if (d[1] == 0) {
+		tx0.lastRate = (uint16_t)(d[6] | d[7] << 8);
+		tx0.lastBw = d[12];
+		tx0.haveRate = true;
+	}
+	if (tx0.txsLogged < 48) {
+		static const char *const st[8] = { "ok", "lifetime", "RTS", "no ACK", "aging", "flushed", "BIP", "?" };
+		uint16_t asked = tx0.pidRate[d[0] & 0x7f];
+		tx0.txsLogged++;
+		printf("WIFI: txs pid %u %s (%u), tx count %u, rate 0x%04x (queued %s0x%04x), bw %u, power %u, sn %u, wlan %u, "
+		    "rsp rate 0x%02x, tbl %u\n", d[0], st[MIN(d[1], 7)], d[1], d[5], d[6] | d[7] << 8,
+		    asked == RATE_AUTO ? "auto, " : "", asked == RATE_AUTO ? 0 : asked, d[12], d[13], d[2] | (d[3] & 0xf) << 8,
+		    d[4], d[10], d[11]);
+	}
+}
+
 /* 802.3 frame on TX ring 0 (hardware 802.3 -> 802.11 translation and CCMP with the WTBL key). */
 static int
-tx_data(const uint8_t *eth, uint32_t len, bool protect, bool lowRate)
+tx_data(const uint8_t *eth, uint32_t len, bool protect, uint16_t rate)
 {
 	if (len < 14 || len > TX0_BUF - 64) {
 		return -1;
@@ -2969,9 +4282,27 @@ tx_data(const uint8_t *eth, uint32_t len, bool protect, bool lowRate)
 	t[5] = type >= 0x600 ? 0x90 : 0x80;             /* long, non-802.11, Ethernet II */
 	t[7] = 0x04;                                    /* PktFt 0, own MAC 1 */
 	put16(t + 12, 0xf000 | (protect ? 0x0002 : 0));
-	if (lowRate) {
+	if (rate != RATE_AUTO) {
 		t[11] = 0x80;                           /* fixed rate */
-		put16(t + 26, rate_code());
+		put16(t + 26, rate);
+	}
+	if (tx_dvar & 0x1) {
+		t[11] |= 0x20;                          /* BA disable */
+	}
+	if (tx_dvar & 0x2) {
+		t[29] |= 0x04;                          /* SPE_IDX_SEL: the WTBL's spatial extension index */
+	}
+	if (tx_status != tx0.txsSeen) {
+		tx0.txsSeen = tx_status;
+		tx0.txsLeft = (uint32_t)MAX(tx_status, 0);
+	}
+	if (tx0.txsLeft > 0) {
+		tx0.txsLeft--;
+		tx0.txsAsked++;
+		tx0.pid = (uint8_t)(tx0.pid % 127 + 1);
+		tx0.pidRate[tx0.pid] = rate;
+		t[20] = tx0.pid;                        /* DW5: PID */
+		t[21] = 0x02;                           /* TXS to MCU: EVENT_TX_DONE */
 	}
 	put16(t + 32, i | 0x8000);                      /* MSDU id = token, valid */
 	put32(t + 40, (uint32_t)fpa);
@@ -3031,7 +4362,9 @@ hw_tx(const uint8_t *frame, uint32_t len, bool mgmt, bool protect)
 	} else {
 		protect = protect && tx0.ptk;
 	}
-	return tx_data(frame, len, protect, eapol);
+	dbg_eth(protect ? "tx+" : "tx", frame, len, NULL);
+	uint16_t rate = (eapol || tx_fix == 1 || tx_fix == 2) ? rate_code() : tx_fix == 3 ? (uint16_t)tx_rate : RATE_AUTO;
+	return tx_data(frame, len, protect && tx_fix != 2, rate);
 }
 
 static int
@@ -3074,15 +4407,17 @@ hw_sta_rec(uint8_t state)
 	p[1] = 0x41;                                    /* legacy AP */
 	memcpy(p + 2, sj.ap.bssid, 6);
 	p[12] = 0;                                      /* BSS 0 */
-	p[13] = phy_set();
+	p[13] = (uint8_t)(phy_set() & ((ht_var & 0x10) ? ~0x10 : 0xff));
 	put16(p + 14, oper & 0x3fcf);
 	put16(p + 16, basic);
 	p[54] = WTBL_AP;
 	p[55] = 0xff;
 	p[68] = 3;                                      /* RTS policy legacy */
 	put16(p + 74, rate_code());
-	p[76] = 0;                                      /* no TX A-MPDU (0153: the data queue stalled under load) */
-	p[77] = 0;                                      /* no RX block ack: we do not reorder */
+	/* TX A-MPDU off by default (0153: the data queue stalled under load); RX BA only with host reordering */
+	p[76] = (ampdu_var & 1) ? 1 : 0;
+	p[77] = (ampdu_var & 2) ? 1 : 0;
+	p[93] = (ampdu_var & 2) ? (uint8_t)MAX(1, MIN(ba_size, RO_SLOTS)) : 0;      /* ucRxBaSize */
 	put32(p + 88, 0x10);
 	p[92] = 0x40;
 	p[128] = 1;
@@ -3097,20 +4432,56 @@ hw_sta_rec(uint8_t state)
 	put16(p + 8, sj.aid);
 	put16(p + 10, 10);                              /* as in our association request */
 	p[18] = (sj.wmm || sj.ht) ? 1 : 0;
-	if (sj.ht && sj.mgmtLen > 30) {
+	if (sj.ht && !(ht_var & 0x10) && sj.mgmtLen > 30) {
 		const uint8_t *h = ie_find(sj.mgmt + 30, sj.mgmtLen - 30, 45, NULL);
 		if (h && h[1] == 26) {
-			put16(p + 40, (uint32_t)(h[2] | h[3] << 8));    /* HT cap info */
+			/*
+			 * The AP's HT capabilities as gen4m's rlmProcessAssocRsp keeps them (kern.mapple_wifi_htcap). 25 Nov,
+			 * MT6855 + an iPhone hotspot: with the AP's set passed through, auto-rate data never reached the AP
+			 * (fixed-rate data did). gen4m drops LDPC / RX STBC the chip cannot transmit: the firmware's rate
+			 * adaptation takes the STA record's bits as they are.
+			 */
+			uint16_t ap = (uint16_t)(h[2] | h[3] << 8), cap = ap;
+			bool known = wl.phyLen >= 10;
+			if ((ht_var & 0x01) && (!known || !wl.phy[6])) {
+				cap &= (uint16_t)~0x0001;               /* LDPC */
+			}
+			if ((ht_var & 0x01) && (!known || !wl.phy[8])) {
+				cap &= (uint16_t)~0x0300;               /* RX STBC: the AP takes STBC, we cannot send it */
+			}
+			if (ht_var & 0x02) {
+				cap &= (uint16_t)~0x0301;
+			}
+			if (ht_var & 0x04) {
+				cap &= (uint16_t)~0x0070;               /* greenfield, short GI 20 / 40 */
+			}
+			if (ht_var & 0x20) {
+				cap &= (uint16_t)~0x0042;               /* 40 MHz supported, short GI 40: our BSS is 20 MHz */
+			}
+			put16(p + 40, cap);
 			p[48] = h[4];                                   /* A-MPDU parameters */
 			p[21] = h[5];                                   /* MCS 0-7 */
-			p[22] = h[9] & 1;                               /* MCS 32 */
-			memcpy(p + 24, h + 5, 10);
+			if (ht_var & 0x08) {
+				p[22] = 0;
+				p[24] = h[5];                           /* RX MCS bitmask: MCS 0-7 only */
+			} else {
+				p[22] = h[9] & 1;                       /* MCS 32 */
+				memcpy(p + 24, h + 5, 10);
+			}
 			put16(p + 34, (uint32_t)(h[15] | h[16] << 8) & 0x3ff);
-			p[36] = h[17];
-			put16(p + 42, (uint32_t)(h[21] | h[22] << 8));
-			memcpy(p + 44, h + 23, 4);
-			p[49] = h[27];
+			memcpy(p + 36, h + 17, 4);                      /* TX MCS set parameters (u4TxRateInfo) */
+			if (!(ht_var & 0x40)) {
+				put16(p + 42, (uint32_t)(h[21] | h[22] << 8));
+				memcpy(p + 44, h + 23, 4);
+				p[49] = h[27];
+			}
+			printf("WIFI: sta rec: HT cap 0x%04x (AP 0x%04x), MCS %02x %02x, ext 0x%04x, txbf 0x%08x, htcap variant "
+			    "0x%x, phy cap %s LDPC %u STBC %u, txfix %d\n", cap, ap, p[24], p[25], p[42] | p[43] << 8,
+			    p[44] | p[45] << 8 | p[46] << 16 | (uint32_t)p[47] << 24, ht_var, known ? "known" : "UNKNOWN",
+			    known ? wl.phy[6] : 0, known ? wl.phy[8] : 0, tx_fix);
 		}
+	} else if (sj.ht) {
+		printf("WIFI: sta rec: no HT (htcap variant 0x%x)\n", ht_var);
 	}
 	int n = wifi_cmd(CID_UPDATE_STA_RECORD, true, p, sizeof(p), EID_ACTIVATE_STA_REC, ev, sizeof(ev), 1000, junk,
 	    sizeof(junk), &o);
@@ -3173,7 +4544,7 @@ hw_bss_info(bool connected)
 	p[52] = sj.ap.ch > 14 ? 3 : (oper & 0x3fc0) ? 1 : 0;
 	p[53] = sj.rsn ? 7 : 0;                         /* WPA2-PSK / open */
 	p[54] = sj.rsn ? 6 : 1;                         /* CCMP enabled / encryption disabled */
-	p[55] = phy_set();
+	p[55] = (uint8_t)(phy_set() & ((ht_var & 0x10) ? ~0x10 : 0xff));
 	p[58] = WTBL_BMC;
 	/* RLM parameters at +68 */
 	p[69] = sj.ap.ch > 14 ? 2 : 1;
@@ -3202,6 +4573,14 @@ hw_bss_info(bool connected)
 	return cmd_set(CID_UPDATE_BSS_INFO, p, sizeof(p));
 }
 
+/* CMD_POWER_SAVE_MODE (CMD_PS_PROFILE: BSS, profile): kern.mapple_wifi_ps, CAM by default */
+static void
+hw_ps(void)
+{
+	uint8_t ps[4] = { 0, (uint8_t)MIN(MAX(ps_mode, 0), 2), 0, 0 };
+	(void)cmd_set(CID_POWER_SAVE_MODE, ps, sizeof(ps));
+}
+
 static void
 hw_pm_connected(bool connected)
 {
@@ -3216,8 +4595,7 @@ hw_pm_connected(bool connected)
 	put16(p + 2, sj.aid);
 	put16(p + 4, sj.ap.bintval ? sj.ap.bintval : 100);
 	(void)cmd_set(CID_PM_BSS_CONNECTED, p, sizeof(p));
-	uint8_t cam[4] = { 0, 0, 0, 0 };                /* power save: CAM while we poll */
-	(void)cmd_set(CID_POWER_SAVE_MODE, cam, sizeof(cam));
+	hw_ps();
 }
 
 static int
@@ -3315,6 +4693,17 @@ st_publish(void)
 	s.ch = sj.ap.ch;
 	s.rssi = sj.rssi;
 	s.rate = sj.ht ? 72 : 54;
+	s.mcs = 0xff;
+	if (tx0.haveRate && sj.link) {
+		uint16_t r = rate_mbps(tx0.lastRate, tx0.lastBw, &s.mcs);
+		s.rate = r ? r : s.rate;
+	} else if (sj.link && tx_fix > 0) {
+		s.rate = rate_mbps(tx_fix == 3 ? (uint16_t)tx_rate : rate_code(), 0, &s.mcs);
+	}
+	s.ht = sj.ht;
+	s.ps = (uint8_t)ps_mode;
+	s.cc[0] = (char)(wl.cc >> 8);
+	s.cc[1] = (char)wl.cc;
 	memcpy(s.ssid, sj.ap.ssid, 32);
 	s.ssid_len = sj.ap.ssid_len;
 	memcpy(s.bssid, sj.ap.bssid, 6);
@@ -3406,6 +4795,15 @@ wifi_steps(void)
 }
 
 static uint8_t tx_buf[2048];
+static bool step_moved;                         /* the last sta_step moved packets (kern.mapple_wifi_poll=1) */
+
+/* kern.mapple_wifi_rejoin: the last join wifid asked for, and the driver's own retries after a loss */
+static struct {
+	struct vwl_join last;
+	bool     have;
+	uint32_t tries, done;
+	uint64_t at;
+} rj;
 
 /* One iteration: requests, then RX, the TX queue and the timers. Returns true when there is more to do soon. */
 static bool
@@ -3451,10 +4849,17 @@ sta_step(char *out, size_t len, size_t *po)
 			vn.power = want;
 		}
 	}
+	if (req & (REQ_LEAVE | REQ_JOIN)) {
+		rj.at = 0;                              /* wifid decides again: no rejoin of our own */
+		rj.have = false;
+	}
 	if (wl.init && (req & REQ_LEAVE)) {
 		sta_leave(out, len, &o);
 	}
 	if (wl.init && (req & REQ_JOIN)) {
+		rj.last = jn;
+		rj.have = true;
+		rj.tries = 0;
 		sta_join(&jn, out, len, &o);
 	} else if (req & REQ_JOIN) {
 		sj.result = 2;
@@ -3465,6 +4870,8 @@ sta_step(char *out, size_t len, size_t *po)
 	if (req & REQ_SCAN) {
 		if (!wl.init) {
 			vn.bits |= NOTE_SCAN;           /* radio off: an empty answer */
+		} else if (sj.link && !bg_scan) {
+			sta_scan_done_locked();         /* kern.mapple_wifi_bgscan=0: the results we have */
 		} else if (!wl.scanBusy && sj.state != 2 && sj.state != 3) {
 			if (scan_send(sc.ssid, sc.ssid_len, sc.ch, sc.nch, sc.passive, out, len, &o) != 0) {
 				sta_scan_done_locked();
@@ -3476,15 +4883,16 @@ sta_step(char *out, size_t len, size_t *po)
 		return false;
 	}
 
-	/* RX: up to 64 packets */
-	for (int k = 0; k < 64; k++) {
+	/* RX: up to 64 packets (256 with kern.mapple_wifi_poll=1) */
+	int rxMax = poll_var ? 256 : 64, rxGot = 0, txGot = 0;
+	for (; rxGot < rxMax; rxGot++) {
 		int kind;
 		if (rx_next(wcmd_ev, RX_BUF_LEN, 0, &kind) == 0) {
 			break;
 		}
 	}
 	/* TX queue */
-	for (int k = 0; k < 64; k++) {
+	for (int k = 0; k < rxMax; k++, txGot++) {
 		lck_mtx_lock(&vs_mtx);
 		mbuf_t m = vs.txHead;
 		if (m != NULL) {
@@ -3522,8 +4930,30 @@ sta_step(char *out, size_t len, size_t *po)
 	}
 	if (sj.state == 0 && (sj.staRec || sj.chHeld)) {
 		sta_teardown();                         /* the AP left us (deauth, beacon timeout) */
+		ro_reset();
+		if (rejoin_var && rj.have) {
+			rj.tries = 0;
+			rj.at = now + ms_abs(3000);
+			say("rejoin: in 3 s (kern.mapple_wifi_rejoin)\n");
+		}
 	}
+	if (rj.at && now > rj.at && sj.state == 0 && !sj.link && rj.have) {
+		rj.tries++;
+		say("rejoin: try %u\n", rj.tries);
+		struct vwl_join j = rj.last;
+		sta_join(&j, out, len, &o);
+		bzero(&j, sizeof(j));
+		rj.at = rj.tries < 3 ? mach_absolute_time() + ms_abs(3000) : 0;
+	}
+	if (rj.at && (sj.link || sj.state >= 2)) {
+		rj.at = sj.link ? 0 : rj.at;            /* joined (or joining): the timer waits for its outcome */
+		if (sj.link) {
+			rj.done++;
+		}
+	}
+	ro_timers();
 	*po = o;
+	step_moved = rxGot > 0 || txGot > 0;
 	return wl.scanBusy || (sj.state != 0 && !sj.link) || vs.txn;
 }
 
@@ -3541,7 +4971,12 @@ vw_worker(__unused void *arg, __unused wait_result_t wr)
 		if (log[0]) {
 			printf("WIFI: %s", log);
 		}
-		struct timespec ts = { 0, (busy ? 1 : link ? 2 : 20) * NSEC_PER_MSEC };
+		struct timespec ts = { 0, (busy ? 1 : link ? (poll_var ? 1 : 2) : 20) * NSEC_PER_MSEC };
+		static uint32_t spins;
+		if (poll_var && step_moved && ++spins < 64) {
+			continue;                       /* kern.mapple_wifi_poll=1: straight on while packets move */
+		}
+		spins = 0;
 		lck_mtx_lock(&vs_mtx);
 		if (vs.req == 0 && vs.txn == 0) {
 			(void)msleep(&vw_chan, &vs_mtx, PZERO | PDROP, "mp_wifi", up ? &ts : NULL);
@@ -3800,6 +5235,21 @@ wifi_sta(char *out, size_t len, size_t o)
 	    tx0.firstReport[0], tx0.firstReport[1], tx0.firstReport[2], tx0.firstReport[3], tx0.firstReport[4],
 	    tx0.firstReport[5], tx0.firstReport[6], tx0.firstReport[7], tx0.firstReport[8], tx0.firstReport[9],
 	    tx0.firstReport[10], tx0.firstReport[11]);
+	say("sta: variants txfix %d txrate 0x%04x htcap 0x%x txd 0x%x; TX status: %u asked, %u answered: ok %u lifetime %u "
+	    "RTS %u no-ACK %u aging %u flushed %u other %u\n", tx_fix, tx_rate, ht_var, tx_dvar, tx0.txsAsked, tx0.txsGot,
+	    tx0.txsStat[0], tx0.txsStat[1], tx0.txsStat[2], tx0.txsStat[3], tx0.txsStat[4], tx0.txsStat[5],
+	    tx0.txsStat[6] + tx0.txsStat[7]);
+	{
+		uint8_t mcs;
+		uint16_t mb = tx0.haveRate ? rate_mbps(tx0.lastRate, tx0.lastBw, &mcs) : 0;
+		say("sta: last acked rate 0x%04x (%u Mbit/s); ampdu 0x%x basize %d rxring %u poll %d ps %d bgscan %d rejoin %d "
+		    "(%u rejoins); rx ba: %u adds %u dels, TIDs on 0x%02x, %u in order, %u held, %u released, %u timeouts, "
+		    "%u dups, %u old, %u jumps, %u BARs\n", tx0.lastRate, mb, ampdu_var, ba_size, wd.rxN[0], poll_var, ps_mode,
+		    bg_scan, rejoin_var, rj.done, ros.adds, ros.dels, (ro[0].on ? 1 : 0) | (ro[1].on ? 2 : 0) |
+		    (ro[2].on ? 4 : 0) | (ro[3].on ? 8 : 0) | (ro[4].on ? 16 : 0) | (ro[5].on ? 32 : 0) | (ro[6].on ? 64 : 0) |
+		    (ro[7].on ? 128 : 0), ros.inorder, ros.held, ros.released, ros.timeouts, ros.dups, ros.old, ros.jumps,
+		    ros.bars);
+	}
 	if (o < len) {
 		o += mt6631_wlan_stats(out + o, len - o);
 	}
@@ -3820,7 +5270,7 @@ mt6631_wifi_link(const char *args, char *out, size_t len)
 	int steps = wifi_steps();
 	static const struct { const char *cmd; int step; } need[] = {
 		{ "detect", 1 }, { "on", 2 }, { "off", 2 }, { "wmt", 3 }, { "fw", 3 }, { "cap", 3 }, { "init", 4 }, { "up", 4 },
-		{ "scan", 4 }, { "join", 5 }, { "leave", 5 }, { "sta", 5 }, { "ring", 5 },
+		{ "scan", 4 }, { "join", 5 }, { "leave", 5 }, { "sta", 5 }, { "ring", 5 }, { "resta", 5 },
 	};
 	for (unsigned i = 0; i < sizeof(need) / sizeof(need[0]); i++) {
 		if (strncmp(args, need[i].cmd, strlen(need[i].cmd)) == 0 && need[i].step > steps) {
@@ -3851,11 +5301,22 @@ mt6631_wifi_link(const char *args, char *out, size_t len)
 		sta_leave(out, len, &o);
 	} else if (strncmp(args, "sta", 3) == 0) {
 		o = wifi_sta(out, len, o);
+	} else if (strncmp(args, "resta", 5) == 0) {
+		/* BSS info + STA record (state 3) again with the current kern.mapple_wifi_htcap, keys left alone */
+		if (!sj.link) {
+			say("resta: not connected\n");
+		} else {
+			int b = hw_bss_info(true), r = hw_sta_rec(3);
+			hw_ps();
+			tx0.txsSeen = -1;               /* and a fresh TX status countdown */
+			say("resta: BSS info %d, STA record %d, power save %d (htcap 0x%x, txfix %d, ampdu 0x%x)\n", b, r, ps_mode,
+			    ht_var, tx_fix, ampdu_var);
+		}
 	} else if (strncmp(args, "ring", 4) == 0 && wd.uva != NULL) {
 		for (uint32_t r = 0; r < 2; r++) {
 			say("rx%u: hw cidx %u didx %u, driver next %u, %u taken, %u skipped (last skipped d1 0x%08x); d1:", r,
 			    rd(WF_RX_RING(r) + 8), rd(WF_RX_RING(r) + 12), wd.rxIdx[r], wd.rxGot[r], wd.rxSkipped[r], wd.rxSkipD1[r]);
-			for (uint32_t i = 0; i < RING_N; i++) {
+			for (uint32_t i = 0; i < MIN(RXN(r), 32u); i++) {
 				say(" %08x", desc(OFF_RX(r), i)[1]);
 			}
 			say("\n");
@@ -3871,6 +5332,13 @@ mt6631_wifi_link(const char *args, char *out, size_t len)
 	} else if (strncmp(args, "off", 3) == 0) {
 		sta_leave(out, len, &o);
 		o = wifi_off(out, len, o);
+	} else if (strncmp(args, "lkdt", 4) == 0 && is6855()) {
+		o = m55_lkdt(out, len, o);
+	} else if (strncmp(args, "dma ", 4) == 0 && is6855()) {
+		/* MT6855: the WFDMA's 0x48000 bytes at a physical address below 4 GiB outside XNU's RAM (before "wifi fw") */
+		uint64_t pa = (uint64_t)strtoul(args + 4, NULL, 0);    /* unsigned long: 64-bit here */
+		void *d = (pa != 0 && pa + 0x48000 <= 0xc0000000ull) ? mt6631_wifi_dma_fixed(pa, 0x48000) : NULL;
+		say("dma: 0x%llx %s\n", pa, d ? "mapped for the WFDMA" : "REFUSED (below 0xc0000000, 4 KiB aligned, before wifi fw)");
 	} else if (strncmp(args, "detect", 6) == 0) {
 		if (vw.on) {
 			say("detect: CONN is on (wifi off first)\n");

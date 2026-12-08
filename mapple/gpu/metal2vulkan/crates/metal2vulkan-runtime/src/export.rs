@@ -112,6 +112,26 @@ pub(crate) struct Exports {
     win32: Option<ash::khr::external_memory_win32::Device>,
 }
 
+impl Block {
+    /// mapple: the consumer of an announced import ([`Device::import_dma_buf_announced`]) says
+    /// that bytes of it changed from outside the runtime since its last announcement: the host
+    /// wrote them, or another process or API did and finished. Every texture over the block in an
+    /// image of its own copies them in again ahead of every command buffer committed from now on.
+    /// The host's writes need no barrier: a submission makes earlier host writes available.
+    ///
+    /// Err: [`Refusal::NotExported`] for a block that is not an announced import;
+    /// [`Error::Quiesced`].
+    pub fn host_writes_done(&self) -> Result<(), Error> {
+        let (core, block) = self.held()?;
+        if !block.memory.announced {
+            return Err(Error::Refused(Refusal::NotExported { block: self.id }));
+        }
+        core.work
+            .exported_changed(block.memory.id, (0, block.memory.len));
+        Ok(())
+    }
+}
+
 impl Exports {
     /// What `device`, made from `physical` with `extensions` enabled, exports: each handle this
     /// host has whose extensions are enabled and that the device's buffers of the floor's usage

@@ -3180,7 +3180,7 @@ fn lower_bounded<K>(
     // The serializer's id tables live while it writes.
     let ids = crate::spirv::serialize::id_table_bytes(&module);
     m.charge(ids)?;
-    let module = crate::spirv::serialize::serialize(module)?;
+    let module = crate::spirv::serialize::serialize_for(module, p.spirv_version())?;
     // The typed module is gone with its serialization, and its charge with it.
     m.release(ids.saturating_add(held));
     m.charge(module.footprint())?; // The retained words and relocations.

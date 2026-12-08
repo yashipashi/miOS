@@ -20,6 +20,10 @@
 #include <pexpert/pexpert.h>
 
 static IOMemoryDescriptor *gMappleWiFiEMI;
+
+/* Set by mt6631_wifi.c on the MT6855 (devonn), whose XNU RAM is all above 4 GiB: the EMI remap (PA >> 16 in 20 bits)
+ * and the WFDMA (36-bit descriptors) reach it there; otherwise below 4 GiB, as the MT6781's DT asks. */
+extern "C" { int mt6631_wifi_wide; }
 static IOMemoryMap *gMappleWiFiEMIMap;
 
 extern "C" bool mapple_pa_in_hole(uint64_t pa);      /* osfmk/arm64/arm_vm_init.c */
@@ -57,9 +61,10 @@ mt6631_wifi_emi_alloc(uint32_t size, uint64_t *pa)
 	}
 	if (gMappleWiFiEMI == NULL) {
 		static const uint64_t masks[] = { 0x00000000ff000000ull, 0x00000000ffff0000ull };
+		static const uint64_t wide[] = { 0x0000000fff000000ull, 0x0000000fffff0000ull };
 		for (unsigned i = 0; i < 2 && gMappleWiFiEMI == NULL; i++) {
 			gMappleWiFiEMI = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
-			    kIODirectionInOut | kIOMemoryPhysicallyContiguous, size, masks[i]);
+			    kIODirectionInOut | kIOMemoryPhysicallyContiguous, size, mt6631_wifi_wide ? wide[i] : masks[i]);
 		}
 		if (gMappleWiFiEMI == NULL) {
 			return NULL;
@@ -74,14 +79,72 @@ mt6631_wifi_emi_alloc(uint32_t size, uint64_t *pa)
 	return ((IOBufferMemoryDescriptor *)gMappleWiFiEMI)->getBytesNoCopy();
 }
 
+/*
+ * MT6855: the CONNSYS memory LK reserved (its tree's consys emi-addr, below 2 GiB, outside XNU's RAM), mapped
+ * cacheable like mp_wifi_emi's window; mt6631_wifi_emi_flush() then flushes through this mapping.
+ */
+extern "C" void *
+mt6631_wifi_emi_fixed(uint64_t pa, uint32_t size)
+{
+	if (gMappleWiFiEMIMap != NULL) {
+		return gMappleWiFiEMI->getPhysicalSegment(0, NULL, kIOMemoryMapperNone) == pa &&
+		       gMappleWiFiEMI->getLength() >= size ? (void *)gMappleWiFiEMIMap->getVirtualAddress() : NULL;
+	}
+	if (gMappleWiFiEMI != NULL || (pa & 0xffff)) {
+		return NULL;
+	}
+	gMappleWiFiEMI = IOMemoryDescriptor::withPhysicalAddress(pa, size, kIODirectionInOut);
+	gMappleWiFiEMIMap = gMappleWiFiEMI ? gMappleWiFiEMI->map(kIOMapCopybackCache) : NULL;
+	if (gMappleWiFiEMIMap == NULL) {
+		OSSafeReleaseNULL(gMappleWiFiEMI);
+		return NULL;
+	}
+	return (void *)gMappleWiFiEMIMap->getVirtualAddress();
+}
+
 static IOBufferMemoryDescriptor *gMappleWiFiDMA;
+
+/* MT6855: the Wi-Fi memory LK reserved (its tree's wifi emi-addr, opened to CONN), cacheable + write-combined maps */
+static IOMemoryDescriptor *gMappleWiFiDMAFixed;
+static IOMemoryMap *gMappleWiFiDMAFixedMap, *gMappleWiFiDMAFixedWC;
+
+extern "C" void *
+mt6631_wifi_dma_fixed(uint64_t pa, uint32_t size)
+{
+	if (gMappleWiFiDMAFixedMap != NULL) {
+		return gMappleWiFiDMAFixed->getPhysicalSegment(0, NULL, kIOMemoryMapperNone) == pa &&
+		       gMappleWiFiDMAFixed->getLength() >= size ? (void *)gMappleWiFiDMAFixedMap->getVirtualAddress() : NULL;
+	}
+	if (gMappleWiFiDMA != NULL || (pa & 0xfff)) {
+		return NULL;
+	}
+	gMappleWiFiDMAFixed = IOMemoryDescriptor::withPhysicalAddress(pa, size, kIODirectionInOut);
+	gMappleWiFiDMAFixedMap = gMappleWiFiDMAFixed ? gMappleWiFiDMAFixed->map(kIOMapCopybackCache) : NULL;
+	gMappleWiFiDMAFixedWC = gMappleWiFiDMAFixed ? gMappleWiFiDMAFixed->createMappingInTask(kernel_task, 0,
+	    kIOMapAnywhere | kIOMapWriteCombineCache, 0, 0) : NULL;
+	if (gMappleWiFiDMAFixedMap == NULL || gMappleWiFiDMAFixedWC == NULL) {
+		OSSafeReleaseNULL(gMappleWiFiDMAFixedMap);
+		OSSafeReleaseNULL(gMappleWiFiDMAFixedWC);
+		OSSafeReleaseNULL(gMappleWiFiDMAFixed);
+		return NULL;
+	}
+	return (void *)gMappleWiFiDMAFixedMap->getVirtualAddress();
+}
 
 extern "C" void *
 mt6631_wifi_dma_alloc(uint32_t size, uint64_t *pa)
 {
+	if (gMappleWiFiDMAFixedMap != NULL) {
+		if (gMappleWiFiDMAFixed->getLength() < size) {
+			return NULL;
+		}
+		*pa = gMappleWiFiDMAFixed->getPhysicalSegment(0, NULL, kIOMemoryMapperNone);
+		return (void *)gMappleWiFiDMAFixedMap->getVirtualAddress();
+	}
 	if (gMappleWiFiDMA == NULL) {
 		gMappleWiFiDMA = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
-		    kIODirectionInOut | kIOMemoryPhysicallyContiguous, size, 0x00000000fffff000ull);
+		    kIODirectionInOut | kIOMemoryPhysicallyContiguous, size,
+		    mt6631_wifi_wide ? 0x0000000ffffff000ull : 0x00000000fffff000ull);
 		if (gMappleWiFiDMA == NULL) {
 			return NULL;
 		}
@@ -119,6 +182,9 @@ static IOMemoryMap *gMappleWiFiDMAUncached;
 extern "C" void *
 mt6631_wifi_dma_uncached(void)
 {
+	if (gMappleWiFiDMAFixedWC != NULL) {
+		return (void *)gMappleWiFiDMAFixedWC->getVirtualAddress();
+	}
 	if (gMappleWiFiDMAUncached == NULL && gMappleWiFiDMA != NULL) {
 		gMappleWiFiDMAUncached = gMappleWiFiDMA->createMappingInTask(kernel_task, 0,
 		    kIOMapAnywhere | kIOMapWriteCombineCache, 0, 0);
@@ -130,6 +196,10 @@ mt6631_wifi_dma_uncached(void)
 extern "C" void
 mt6631_wifi_dma_flush(uint32_t offset, uint32_t len)
 {
+	if (gMappleWiFiDMAFixedMap != NULL) {
+		flush_dcache((vm_offset_t)gMappleWiFiDMAFixedMap->getVirtualAddress() + offset, len, FALSE);
+		return;
+	}
 	if (gMappleWiFiDMA != NULL) {
 		gMappleWiFiDMA->performOperation(kIOMemoryIncoherentIOFlush, offset, len);
 	}

@@ -38,7 +38,10 @@ use std::time::Duration;
 /// 4.1 ms at the median and up to 19 ms, and 256 MiB for 93 ms at the median and up to 242 ms. So
 /// allocations are short, and a take longer than one pays its own length
 /// once: the allocation it makes, a long allocation, serves later takes of that length.
-const ALLOCATION_LEN: u64 = 16 << 20;
+/// mapple: 4 MiB on the phone (was 16 MiB). Every process with a Metal device holds a unit per class as its reserve
+/// and grows by units; on devonn a dozen GPU processes held ~450 MB of wired IOKit memory, mostly empty units, and
+/// jetsam killed a daemon a second under a YouTube video. A take longer than the unit still makes its own.
+const ALLOCATION_LEN: u64 = 4 << 20;
 
 /// A block's length, and its first byte's offset in its allocation, are multiples of this, or of
 /// the device's `bufferImageGranularity` where that is larger: no block shares a page of that
@@ -143,7 +146,7 @@ impl MemoryClass {
     const ALL: [MemoryClass; 2] = [MemoryClass::Private, MemoryClass::Shared];
 
     /// No Metal counterpart: the length of the allocations the device makes for the class ahead
-    /// of need, 16 MiB of either class.
+    /// of need, 4 MiB of either class (mapple; 16 MiB upstream).
     ///
     /// A [`Device::take_block`](crate::Device::take_block) is a range of one of the class's
     /// allocations, the first with room; the block-maker thread makes another while none of the
@@ -355,6 +358,10 @@ pub(crate) struct Memory {
     /// An import's block ([`import`]) or an export's ([`export`]): an allocation of its own,
     /// which no pool holds and which is freed once the block is given back.
     pub(crate) own: Option<Own>,
+    /// mapple: an import whose every write from outside the runtime (the host's, another
+    /// process's or API's) the consumer announces ([`crate::Block::host_writes_done`]), so the
+    /// textures over it in images of their own take the exported rules (`crate::over::ExportedOvers`).
+    pub(crate) announced: bool,
 }
 
 /// What a block that is an allocation of its own is.
@@ -436,6 +443,13 @@ impl Memory {
         matches!(self.own, Some(Own::Export { .. }))
     }
 
+    /// Whether every change of its bytes from outside the runtime is announced: an export's, or
+    /// an announced import's ([`Memory::announced`]). Textures over it in images of their own copy
+    /// in only after such an event (`crate::over::ExportedOvers`).
+    pub(crate) fn announces_writes(&self) -> bool {
+        self.exported() || self.announced
+    }
+
     pub(crate) fn info(&self) -> BlockInfo {
         BlockInfo {
             id: self.id,
@@ -512,7 +526,7 @@ impl Block {
     pub(crate) fn new(memory: Memory, core: Arc<Core>) -> Block {
         note(&core, &memory);
         Block {
-            addressed: memory.exported().then(Arc::default),
+            addressed: memory.announces_writes().then(Arc::default),
             memory,
             core,
             release: Mutex::new(None),
@@ -536,12 +550,12 @@ impl Block {
     pub(crate) fn imported(memory: Memory, core: Arc<Core>, release: Option<Release>) -> Block {
         note(&core, &memory);
         Block {
+            addressed: memory.announces_writes().then(Arc::default),
             memory,
             core,
             release: Mutex::new(release),
             _under: None,
             _chunks: Vec::new(),
-            addressed: None,
         }
     }
 
@@ -909,6 +923,7 @@ impl Carve {
             device_local: self.device_local,
             spilled: self.spilled,
             own: None,
+            announced: false,
         }
     }
 }
@@ -1645,17 +1660,28 @@ fn allocation_number(state: &mut State) -> Result<AllocationId, Error> {
     Ok(AllocationId(id))
 }
 
-/// The alignment of a buffer of the pool's usage on `device`, the same for every such buffer.
-pub(crate) fn buffer_alignment(device: &ash::Device) -> u64 {
-    let buffer = vk::BufferCreateInfo::default()
-        .size(GRANULE)
-        .usage(floor::BUFFER_USAGE)
-        .sharing_mode(vk::SharingMode::EXCLUSIVE);
-    let of = vk::DeviceBufferMemoryRequirements::default().create_info(&buffer);
-    let mut needs = vk::MemoryRequirements2::default();
-    // SAFETY: the device is live, and the create info valid.
-    unsafe { device.get_device_buffer_memory_requirements(&of, &mut needs) };
-    needs.memory_requirements.alignment
+/// Queries the requirements of a buffer with exactly this create info. Before
+/// maintenance4 the query takes a real, unbound buffer, which is destroyed immediately.
+pub(crate) fn buffer_requirements(
+    device: &ash::Device,
+    info: &vk::BufferCreateInfo<'_>,
+    no_maintenance4: bool,
+) -> Result<vk::MemoryRequirements, Error> {
+    // SAFETY: the live device supports the buffer's requested usage and extensions.
+    // The temporary buffer has no bound memory, submitted work or children.
+    unsafe {
+        if no_maintenance4 {
+            let buffer = device.create_buffer(info, None).map_err(Error::vulkan("vkCreateBuffer"))?;
+            let needs = device.get_buffer_memory_requirements(buffer);
+            device.destroy_buffer(buffer, None);
+            Ok(needs)
+        } else {
+            let of = vk::DeviceBufferMemoryRequirements::default().create_info(info);
+            let mut needs = vk::MemoryRequirements2::default();
+            device.get_device_buffer_memory_requirements(&of, &mut needs);
+            Ok(needs.memory_requirements)
+        }
+    }
 }
 
 /// Makes an allocation ahead of need of `class`, and has the consumer map it: the allocation, or
@@ -2118,22 +2144,14 @@ pub(crate) fn import_requirements(
     core: &Core,
     len: u64,
     handle: vk::ExternalMemoryHandleTypeFlags,
-) -> vk::MemoryRequirements {
+) -> Result<vk::MemoryRequirements, Error> {
     let mut external = vk::ExternalMemoryBufferCreateInfo::default().handle_types(handle);
     let buffer = vk::BufferCreateInfo::default()
         .size(len)
         .usage(floor::BUFFER_USAGE)
         .sharing_mode(vk::SharingMode::EXCLUSIVE)
         .push_next(&mut external);
-    let of = vk::DeviceBufferMemoryRequirements::default().create_info(&buffer);
-    let mut needs = vk::MemoryRequirements2::default();
-    // SAFETY: the device is live, and the create info valid: `len` is at most its
-    // `maxBufferSize`, and its buffers import `handle` ([`crate::import`]).
-    unsafe {
-        core.device
-            .get_device_buffer_memory_requirements(&of, &mut needs)
-    };
-    needs.memory_requirements
+    buffer_requirements(&core.device, &buffer, core.fallbacks.no_maintenance4)
 }
 
 /// Why an import's block was not made.
@@ -2243,6 +2261,7 @@ pub(crate) unsafe fn import(
         device_local: core.device_local & (1 << info.memory_type_index) != 0,
         spilled: false,
         own: Some(own),
+        announced: false,
     })
 }
 
@@ -2370,6 +2389,7 @@ pub(crate) fn sparse_block(
             device_local,
             spilled: false,
             own: Some(own),
+            announced: false,
         };
     let chunk = |(memory_of, chunk_len): (vk::DeviceMemory, u64), release: Option<Release>| {
         let held = memory(memory_of, chunk_len, vk::Buffer::null(), 0, Own::Chunk);
@@ -2503,6 +2523,7 @@ pub(crate) unsafe fn export(
             handle,
             bytes: needs.size,
         }),
+        announced: false,
     };
     Ok((memory, needs.size))
 }
@@ -2567,6 +2588,7 @@ pub(crate) unsafe fn export_surface(
         device_local: core.device_local & (1 << index) != 0,
         spilled: false,
         own: Some(Own::Export { handle, bytes: len }),
+        announced: false,
     })
 }
 
@@ -2658,6 +2680,7 @@ pub(crate) unsafe fn surface_view(
         device_local: under.memory.device_local,
         spilled: false,
         own: Some(Own::Surface { import: false }),
+        announced: false,
     };
     Ok(Block::over(memory, Arc::clone(core), Arc::clone(under)))
 }

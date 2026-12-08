@@ -57,6 +57,7 @@
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSUnserialize.h>
 #include <sys/proc.h>
+#include <kern/clock.h>
 #include <pexpert/pexpert.h>
 
 enum {
@@ -167,7 +168,65 @@ MappleSurface::free()
 	OSSafeReleaseNULL(values);
 	OSSafeReleaseNULL(gpuFence);
 	OSSafeReleaseNULL(gpuPrev);
+	OSSafeReleaseNULL(externalFence);
 	OSObject::free();
+}
+
+OSDefineMetaClassAndAbstractStructors(MappleSurfaceFence, OSObject);
+
+static MappleSurfaceFence *
+mapple_surface_copy_fence(MappleSurface *s)
+{
+	IOLockLock(mapple_surface_lock);
+	MappleSurfaceFence *f = s->externalFence;
+	if (f) f->retain();
+	IOLockUnlock(mapple_surface_lock);
+	return f;
+}
+
+bool
+mapple_surface_external_idle(MappleSurface *s)
+{
+	if (!s) return true;
+	MappleSurfaceFence *f = mapple_surface_copy_fence(s);
+	bool done = !f || f->idle();
+	if (f) f->release();
+	return done;
+}
+
+IOReturn
+mapple_surface_external_wait(MappleSurface *s, uint32_t timeoutMs)
+{
+	if (!s) return kIOReturnSuccess;
+	MappleSurfaceFence *f = mapple_surface_copy_fence(s);
+	IOReturn result = f ? f->wait(timeoutMs) : kIOReturnSuccess;
+	if (f) f->release();
+	return result;
+}
+
+IOReturn
+mapple_surface_set_fence(MappleSurface *s, MappleSurfaceFence *f, uint32_t timeoutMs)
+{
+	uint64_t deadline;
+	clock_interval_to_deadline(timeoutMs, kMillisecondScale, &deadline);
+	for (;;) {
+		MappleSurfaceFence *old = mapple_surface_copy_fence(s);
+		IOReturn result = old ? old->wait(timeoutMs) : kIOReturnSuccess;
+		if (result != kIOReturnSuccess) { if (old) old->release(); return result; }
+		IOLockLock(mapple_surface_lock);
+		bool same = s->externalFence == old;
+		if (same) { f->retain(); s->externalFence = f; }
+		IOLockUnlock(mapple_surface_lock);
+		if (same && old) old->release(); /* reference moved out of the surface */
+		if (old) old->release();
+		if (same) return kIOReturnSuccess;
+		uint64_t now = mach_absolute_time();
+		if (now >= deadline) return kIOReturnTimeout;
+		/* Contention never extends the original deadline. */
+		uint64_t ns;
+		absolutetime_to_nanoseconds(deadline - now, &ns);
+		timeoutMs = (uint32_t)(ns / 1000000);
+	}
 }
 
 uintptr_t
@@ -1442,7 +1501,8 @@ IOSurfaceRootUserClient::trapLock(void *id, void *options, void *seedOut,
 			s->release();
 			return kIOReturnCannotLock;
 		}
-		mapple_gpu_surface_wait(s, MAPPLE_SURFACE_LOCK_WAIT_MS);
+		IOReturn waited = mapple_gpu_surface_wait(s, MAPPLE_SURFACE_LOCK_WAIT_MS);
+		if (waited != kIOReturnSuccess) { s->release(); return waited; }
 	}
 	mapple_surface_before_cpu_access(s);
 	if (!((uintptr_t)options & kIOSurfaceLockReadOnly) && mapple_surface_cacheable(s)) {

@@ -88,6 +88,7 @@
 #include <kern/task_ident.h>
 
 #include <vm/vm_map.h>
+#include <vm/vm_shared_region.h>
 
 #include <security/mac_mach_internal.h>
 #include <string.h>
@@ -789,6 +790,55 @@ exception_triage(
 	task_t   task   = current_task();
 
 	assert(codeCnt > 0);
+
+#if defined(ARM64_BOARD_CONFIG_MT6781) && defined(MACH_BSD) && defined(__arm64__)
+	/*
+	 * Boot-arg mp_uexc=N: print every user exception of pids <= N on the console (pc, lr, sp, fault address, ESR,
+	 * and the map entry holding pc and lr), so an early launchd or dyld crash can be located without any log daemon.
+	 */
+	{
+		static int uexc_max = -2;
+		if (uexc_max == -2) {
+			int v = -1;
+			uexc_max = PE_parse_boot_argn("mp_uexc", &v, sizeof(v)) ? v : -1;
+		}
+		int pid = proc_pid(get_bsdtask_info(task));
+		if (uexc_max >= 0 && pid <= uexc_max) {
+			arm_saved_state_t *ss = get_user_regs(thread);
+			uint64_t pc = get_saved_state_pc(ss), lr = get_saved_state_lr(ss);
+			printf("uexc: pid %d (%s) exc %d codes 0x%llx 0x%llx pc 0x%llx lr 0x%llx sp 0x%llx far 0x%llx esr 0x%x\n",
+			    pid, proc_name_address(get_bsdtask_info(task)), exception, code[0], codeCnt > 1 ? code[1] : 0,
+			    pc, lr, get_saved_state_sp(ss), get_saved_state_far(ss), get_saved_state_esr(ss));
+			printf("uexc: x0 0x%llx x1 0x%llx x2 0x%llx x3 0x%llx x8 0x%llx x16 0x%llx\n",
+			    get_saved_state_reg(ss, 0), get_saved_state_reg(ss, 1), get_saved_state_reg(ss, 2),
+			    get_saved_state_reg(ss, 3), get_saved_state_reg(ss, 8), get_saved_state_reg(ss, 16));
+			uint64_t probe[2] = { pc, lr };
+			for (int i = 0; i < 2; i++) {
+				vm_map_entry_t e;
+				vm_map_lock_read(task->map);
+				if (vm_map_lookup_entry(task->map, (vm_map_offset_t)probe[i], &e)) {
+					printf("uexc: %s 0x%llx in [0x%llx-0x%llx) +0x%llx obj-off 0x%llx prot %d/%d%s\n",
+					    i ? "lr" : "pc", probe[i], (uint64_t)e->vme_start, (uint64_t)e->vme_end,
+					    probe[i] - e->vme_start, (uint64_t)VME_OFFSET(e), e->protection, e->max_protection,
+					    e->is_sub_map ? " submap(shared region)" : "");
+				} else {
+					printf("uexc: %s 0x%llx unmapped\n", i ? "lr" : "pc", probe[i]);
+				}
+				vm_map_unlock_read(task->map);
+			}
+			vm_shared_region_t sr = vm_shared_region_get(task);
+			if (sr != NULL) {
+				printf("uexc: shared region base 0x%llx slide 0x%x\n", (uint64_t)sr->sr_base_address, sr->sr_slide);
+				vm_shared_region_deallocate(sr);
+			} else {
+				printf("uexc: no shared region\n");
+			}
+			if (pid == 1) {
+				delay(10 * 1000 * 1000);        /* keep it on screen before launchd's exit panics */
+			}
+		}
+	}
+#endif
 
 	if (VM_MAP_PAGE_SIZE(task->map) < PAGE_SIZE) {
 		DEBUG4K_EXC("thread %p task %p map %p exception %d codes 0x%llx 0x%llx\n",

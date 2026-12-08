@@ -2009,13 +2009,14 @@ fn textures_at_their_resource_ids(ab: bool) {
         link_and_validate(&a, p).unwrap_or_else(|e| panic!("{stem}: L3: {e}"));
         // An argument buffer's handle is its ID's index, with the word's missing-alpha bit where
         // the shader checks the read, and nothing else.
-        let handles = match (ab, checked) {
-            (false, _) => None,
-            (true, false) => Some(Lookup::Element),
-            (true, true) => Some(Lookup::Flagged {
-                alpha: true,
+        let swapped = !plan.families.access.identity_storage_swaps.is_empty();
+        let handles = match (ab, checked, swapped) {
+            (false, _, _) => None,
+            (true, false, false) => Some(Lookup::Element),
+            (true, alpha, red_blue) => Some(Lookup::Flagged {
+                alpha,
                 class: false,
-                red_blue: false,
+                red_blue,
                 unreadable: false,
             }),
         };
@@ -2068,110 +2069,123 @@ fn textures_at_their_resource_ids(ab: bool) {
         // `PAST` higher, past the arrays: the shader masks an argument buffer's index to its low
         // 16 bits, so they read the same elements.
         let dispatches = [(red, 0, 1.0f32, 0), (rgba, 1, 0.0, 0), (rgba, 1, 0.0, PAST)];
-        for &(word, other, alpha, past) in &dispatches[..2 + usize::from(ab)] {
-            let oob = [0, 0, 0, f(alpha)];
-            let robust = (!checked).then_some(oob);
-            let other = match other {
-                0 => 0,
-                index => resource_id(index + past, rgba),
-            };
-            let ids = [
-                resource_id(SRC + past, word),
-                resource_id(DST + past, rgba),
-                other,
-            ];
-            let mut push = vec![0u8; plan.push.push_range.map_or(0, |(_, end)| end as usize)];
-            let mut fields = Vec::new();
-            for field in &plan.push.fields {
-                let PushLoc::Push { offset } = field.loc else {
-                    panic!("{stem}: {field:?} spilled");
-                };
-                let o = offset as usize;
-                let bytes = match field.field {
-                    PushField::SlotGuestBase(s) => match (ab, s.class, s.index) {
-                        (false, SlotClass::Buffer, 0) | (true, SlotClass::Buffer, 1) => {
-                            slot_word(OUT)
-                        }
-                        (false, SlotClass::Texture, i @ 0..=2) => ids[i as usize],
-                        (true, SlotClass::Buffer, 0) => slot_word(AB),
-                        _ => panic!("{stem}: unexpected slot {s:?}"),
-                    },
-                    PushField::DispatchRegion => {
-                        let region = region_bytes([0; 3], L, L).expect("packs");
-                        push[o..o + 32].copy_from_slice(&region);
-                        fields.push(field.field);
-                        continue;
-                    }
-                    // The check's fields, which the count below leaves out: the output's
-                    // length, the argument buffer's, and the zero range.
-                    PushField::SlotBounds(s) => {
-                        let bytes = match (ab, s.index) {
-                            (false, 0) | (true, 1) => 4 * 21,
-                            _ => 8 * ids.len(),
-                        };
-                        push[o..o + 8].copy_from_slice(&bounds_word(bytes, 0));
-                        continue;
-                    }
-                    PushField::ZeroAddress => ZERO_UNMAPPED,
-                    _ => panic!("{stem}: unexpected push field {field:?}"),
-                };
-                push[o..o + 8].copy_from_slice(&bytes.to_le_bytes());
-                if field.field != PushField::ZeroAddress {
-                    fields.push(field.field);
-                }
-            }
-            assert_eq!(fields.len(), [5, 3][usize::from(ab)], "{stem}: {fields:?}");
-            let mut images: Vec<Image> = (0..SRC)
-                .map(|e| texture(sampled, e, [1, 1], filler, None))
-                .collect();
-            images.push(texture(sampled, SRC, [4, 2], src_texel, robust));
-            images.extend((0..DST).map(|e| texture(storage, e, [1, 1], filler, None)));
-            images.push(texture(storage, DST, [5, 2], |_, _| [0; 4], None));
-            let mut buffers = vec![Buffer {
-                slot: None,
-                address: Some(OUT),
-                bytes: vec![0; 4 * 21],
-            }];
-            if ab {
-                buffers.push(Buffer {
-                    slot: None,
-                    address: Some(AB),
-                    bytes: ids.iter().flat_map(|id| id.to_le_bytes()).collect(),
+        for &destination in &[PixelFormat::RGBA8Unorm, PixelFormat::BGRA8Unorm] {
+            let destination_word = vector_word(destination);
+            let swap_destination = crate::metal::format::identity_storage_format(destination, p)
+                .is_some_and(|format| {
+                    Some(format) != crate::metal::format::direct_format(destination)
                 });
-            }
-            let res = Resources {
-                buffers,
-                push,
-                spec: local_size3(L),
-            };
-            let (got, images) = run_with_images(&module, &Config::default(), res, images)
-                .unwrap_or_else(|e| panic!("{stem}: {e}"));
-            let read = |x: u32, y: u32| match x < 4 {
-                true => src_texel(x, y),
-                false => oob,
-            };
-            let mut want = Vec::new();
-            for y in 0..2 {
-                for x in 0..5 {
-                    let null = u32::from(other == 0);
-                    want.extend_from_slice(&(4 | null << 16).to_le_bytes());
-                    want.extend_from_slice(&read(x, y)[3].to_le_bytes());
+            for &(word, other, alpha, past) in &dispatches[..2 + usize::from(ab)] {
+                let oob = [0, 0, 0, f(alpha)];
+                let robust = (!checked).then_some(oob);
+                let other = match other {
+                    0 => 0,
+                    index => resource_id(index + past, rgba),
+                };
+                let ids = [
+                    resource_id(SRC + past, word),
+                    resource_id(DST + past, destination_word),
+                    other,
+                ];
+                let mut push = vec![0u8; plan.push.push_range.map_or(0, |(_, end)| end as usize)];
+                let mut fields = Vec::new();
+                for field in &plan.push.fields {
+                    let PushLoc::Push { offset } = field.loc else {
+                        panic!("{stem}: {field:?} spilled");
+                    };
+                    let o = offset as usize;
+                    let bytes = match field.field {
+                        PushField::SlotGuestBase(s) => match (ab, s.class, s.index) {
+                            (false, SlotClass::Buffer, 0) | (true, SlotClass::Buffer, 1) => {
+                                slot_word(OUT)
+                            }
+                            (false, SlotClass::Texture, i @ 0..=2) => ids[i as usize],
+                            (true, SlotClass::Buffer, 0) => slot_word(AB),
+                            _ => panic!("{stem}: unexpected slot {s:?}"),
+                        },
+                        PushField::DispatchRegion => {
+                            let region = region_bytes([0; 3], L, L).expect("packs");
+                            push[o..o + 32].copy_from_slice(&region);
+                            fields.push(field.field);
+                            continue;
+                        }
+                        // The check's fields, which the count below leaves out: the output's
+                        // length, the argument buffer's, and the zero range.
+                        PushField::SlotBounds(s) => {
+                            let bytes = match (ab, s.index) {
+                                (false, 0) | (true, 1) => 4 * 21,
+                                _ => 8 * ids.len(),
+                            };
+                            push[o..o + 8].copy_from_slice(&bounds_word(bytes, 0));
+                            continue;
+                        }
+                        PushField::ZeroAddress => ZERO_UNMAPPED,
+                        _ => panic!("{stem}: unexpected push field {field:?}"),
+                    };
+                    push[o..o + 8].copy_from_slice(&bytes.to_le_bytes());
+                    if field.field != PushField::ZeroAddress {
+                        fields.push(field.field);
+                    }
                 }
+                assert_eq!(fields.len(), [5, 3][usize::from(ab)], "{stem}: {fields:?}");
+                let mut images: Vec<Image> = (0..SRC)
+                    .map(|e| texture(sampled, e, [1, 1], filler, None))
+                    .collect();
+                images.push(texture(sampled, SRC, [4, 2], src_texel, robust));
+                images.extend((0..DST).map(|e| texture(storage, e, [1, 1], filler, None)));
+                images.push(texture(storage, DST, [5, 2], |_, _| [0; 4], None));
+                let mut buffers = vec![Buffer {
+                    slot: None,
+                    address: Some(OUT),
+                    bytes: vec![0; 4 * 21],
+                }];
+                if ab {
+                    buffers.push(Buffer {
+                        slot: None,
+                        address: Some(AB),
+                        bytes: ids.iter().flat_map(|id| id.to_le_bytes()).collect(),
+                    });
+                }
+                let res = Resources {
+                    buffers,
+                    push,
+                    spec: local_size3(L),
+                };
+                let (got, images) = run_with_images(&module, &Config::default(), res, images)
+                    .unwrap_or_else(|e| panic!("{stem}: {e}"));
+                let read = |x: u32, y: u32| match x < 4 {
+                    true => src_texel(x, y),
+                    false => oob,
+                };
+                let mut want = Vec::new();
+                for y in 0..2 {
+                    for x in 0..5 {
+                        let null = u32::from(other == 0);
+                        want.extend_from_slice(&(4 | null << 16).to_le_bytes());
+                        want.extend_from_slice(&read(x, y)[3].to_le_bytes());
+                    }
+                }
+                want.extend_from_slice(&[0; 4]);
+                assert_eq!(
+                    got.buffers[0], want,
+                    "{stem}: out, alpha {alpha}, indices {past:#x} past"
+                );
+                let dst = &images[(SRC + 1 + DST) as usize];
+                let written: Vec<[u32; 4]> = (0..2)
+                    .flat_map(|y| (0..5).map(move |x| (x, y)))
+                    .map(|(x, y)| {
+                        let mut texel = read(x, y);
+                        if swap_destination {
+                            texel.swap(0, 2);
+                        }
+                        texel
+                    })
+                    .collect();
+                assert_eq!(
+                    dst.texels, written,
+                    "{stem}: dst, alpha {alpha}, indices {past:#x} past"
+                );
             }
-            want.extend_from_slice(&[0; 4]);
-            assert_eq!(
-                got.buffers[0], want,
-                "{stem}: out, alpha {alpha}, indices {past:#x} past"
-            );
-            let dst = &images[(SRC + 1 + DST) as usize];
-            let written: Vec<[u32; 4]> = (0..2)
-                .flat_map(|y| (0..5).map(move |x| (x, y)))
-                .map(|(x, y)| read(x, y))
-                .collect();
-            assert_eq!(
-                dst.texels, written,
-                "{stem}: dst, alpha {alpha}, indices {past:#x} past"
-            );
         }
     }
 }

@@ -55,6 +55,11 @@ extern kern_return_t thread_terminate(thread_t thread);
 void mtk_scp_start(void);
 void mtk_scp_sensor_set(uint8_t type, uint32_t period_us, uint32_t latency_us);
 void mtk_scp_sensor_rearm(uint8_t type);
+/* the MT6855's hub (devonn): another SCP, transport and protocol, the same records (mt6855_scp.c) */
+extern bool mt6855_scp_detect(void);
+extern void mt6855_scp_start(uint32_t steps);
+extern void mt6855_scp_sensor_set(uint8_t type, uint32_t period_us, uint32_t latency_us);
+extern void mt6855_scp_sensor_rearm(uint8_t type);
 
 #define REGION_INFO     0x400           /* LK's: loader, firmware, DRAM (start, size each), ... */
 #define SAID_MAX        64
@@ -404,6 +409,10 @@ apply_wanted(void)
 void
 mtk_scp_sensor_set(uint8_t type, uint32_t period_us, uint32_t latency_us)
 {
+	if (mt6855_scp_detect()) {
+		mt6855_scp_sensor_set(type, period_us, latency_us);
+		return;
+	}
 	if (type > SH_DEVICE_ORIENTATION || steps < 3 || (steps == 3 && type != SH_ACCEL)) {
 		return;
 	}
@@ -421,6 +430,10 @@ mtk_scp_sensor_set(uint8_t type, uint32_t period_us, uint32_t latency_us)
 void
 mtk_scp_sensor_rearm(uint8_t type)
 {
+	if (mt6855_scp_detect()) {
+		mt6855_scp_sensor_rearm(type);
+		return;
+	}
 	if (type > SH_DEVICE_ORIENTATION) {
 		return;
 	}
@@ -570,6 +583,10 @@ mtk_scp_start(void)
 
 	(void)PE_parse_boot_argn("mp_sensor_steps", &steps, sizeof(steps));
 	printf("scp: mp_sensor_steps=%u\n", steps);
+	if (mt6855_scp_detect()) {
+		mt6855_scp_start(steps);
+		return;
+	}
 	if (steps == 0 || !mt6781_scp_map()) {
 		return;
 	}

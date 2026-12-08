@@ -252,11 +252,15 @@ pub(crate) fn enabled(
     extensions: &[&CStr],
     direct: bool,
 ) -> Result<Vec<CString>, Error> {
-    let mut names: Vec<CString> = (floor::INSTANCE_EXTENSIONS.iter())
-        .map(|&name| name.to_owned())
-        .collect();
     let lists =
         |list: &[CString], name: &CStr| list.iter().any(|offered| offered.as_c_str() == name);
+    // mapple (P8): under the lower floor the surface is optional; presentation goes through IOSurface-backed
+    // textures (M4-WSI-PLUGIN.md), and the PowerVR's driver offers no WSI of its own
+    let lower = crate::pvr_floor::chosen();
+    let mut names: Vec<CString> = (floor::INSTANCE_EXTENSIONS.iter())
+        .filter(|&&name| !lower || lists(drivers, name) || lists(loader, name))
+        .map(|&name| name.to_owned())
+        .collect();
     let optional = (floor::OPTIONAL_INSTANCE_EXTENSIONS.iter()).map(|&name| (name, true));
     let asked = extensions.iter().map(|&name| (name, false));
     for (name, in_the_loader) in optional.chain(asked) {

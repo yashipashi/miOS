@@ -1,0 +1,398 @@
+# PowerVR BXM-8-256 Vulkan device capabilities, as reported by the stock driver (vulkan.mtk.so 1.15@6133110)
+# Source: host run of hwvk_probe_km (stock userland + the XNU km linked in, hardware stubbed, connect-only), 30 Nov 2026.
+# The driver derives these from the BVNC (35.3.408.101) via the km's device-info bridges, not from live hardware,
+# so the phone should report the same; re-check with HWVK_CAPS=1 on the phone (KM-PORT.md §0 test plan).
+# Vulkan 1.1 device: no Vulkan11/12/13 aggregate structs; the core-1.1 and extension structs below carry the fields.
+[km] PVRKM ERROR: MMU_CacheInvalidateKick() failed (PVRSRV_ERROR_SYSTEM_STATE_POWERED_OFF) in ConnectionDataDestroy() [:187]
+device extensions: 68
+ext VK_KHR_sampler_mirror_clamp_to_edge 3
+ext VK_IMG_format_pvrtc 1
+ext VK_KHR_shader_draw_parameters 1
+ext VK_KHR_maintenance1 2
+ext VK_KHR_maintenance2 1
+ext VK_KHR_descriptor_update_template 1
+ext VK_KHR_push_descriptor 2
+ext VK_KHR_get_memory_requirements2 1
+ext VK_ANDROID_native_buffer 7
+ext VK_KHR_bind_memory2 1
+ext VK_KHR_sampler_ycbcr_conversion 14
+ext VK_KHR_device_group 4
+ext VK_KHR_16bit_storage 1
+ext VK_EXT_scalar_block_layout 1
+ext VK_KHR_dedicated_allocation 3
+ext VK_KHR_relaxed_block_layout 1
+ext VK_KHR_variable_pointers 1
+ext VK_KHR_storage_buffer_storage_class 1
+ext VK_KHR_external_memory 1
+ext VK_KHR_external_memory_fd 1
+ext VK_EXT_external_memory_dma_buf 1
+ext VK_KHR_external_semaphore 1
+ext VK_KHR_external_semaphore_fd 1
+ext VK_KHR_external_fence 1
+ext VK_KHR_external_fence_fd 1
+ext VK_KHR_multiview 1
+ext VK_KHR_maintenance3 1
+ext VK_EXT_vertex_attribute_divisor 3
+ext VK_EXT_debug_marker 4
+ext VK_KHR_draw_indirect_count 1
+ext VK_EXT_blend_operation_advanced 2
+ext VK_KHR_driver_properties 1
+ext VK_KHR_create_renderpass2 1
+ext VK_ANDROID_external_memory_android_hardware_buffer 3
+ext VK_EXT_conditional_rendering 2
+ext VK_EXT_host_query_reset 1
+ext VK_EXT_queue_family_foreign 1
+ext VK_EXT_buffer_device_address 2
+ext VK_EXT_separate_stencil_usage 1
+ext VK_KHR_image_format_list 1
+ext VK_EXT_index_type_uint8 1
+ext VK_EXT_texel_buffer_alignment 1
+ext VK_EXT_provoking_vertex 1
+ext VK_EXT_line_rasterization 1
+ext VK_EXT_device_memory_report 2
+ext VK_EXT_image_robustness 1
+ext VK_EXT_pipeline_creation_cache_control 3
+ext VK_IMG_conditional_rendering_comparison_info 1
+ext VK_EXT_descriptor_indexing 2
+ext VK_EXT_shader_subgroup_vote 1
+ext VK_EXT_custom_border_color 12
+ext VK_EXT_4444_formats 1
+ext VK_KHR_shader_float_controls 4
+ext VK_KHR_shader_float16_int8 1
+ext VK_KHR_8bit_storage 1
+ext VK_KHR_vulkan_memory_model 3
+ext VK_KHR_uniform_buffer_standard_layout 1
+ext VK_KHR_depth_stencil_resolve 1
+ext VK_KHR_shader_subgroup_extended_types 1
+ext VK_KHR_buffer_device_address 1
+ext VK_KHR_separate_depth_stencil_layouts 1
+ext VK_KHR_timeline_semaphore 2
+ext VK_KHR_spirv_1_4 1
+ext VK_KHR_shader_clock 1
+ext VK_KHR_imageless_framebuffer 1
+ext VK_KHR_shader_non_semantic_info 1
+ext VK_KHR_copy_commands2 1
+ext VK_KHR_synchronization2 1
+VkPhysicalDeviceProperties.apiVersion = 1.1.170
+VkPhysicalDeviceProperties.driverVersion = 0x5d9576
+VkPhysicalDeviceProperties.vendorID = 0x1010
+VkPhysicalDeviceProperties.deviceID = 0x35010101
+VkPhysicalDeviceProperties.deviceType = 1
+VkPhysicalDeviceProperties.deviceName = PowerVR BXM-8-256
+VkPhysicalDeviceLimits.maxImageDimension1D = 16384 (0x4000)
+VkPhysicalDeviceLimits.maxImageDimension2D = 16384 (0x4000)
+VkPhysicalDeviceLimits.maxImageDimension3D = 2048 (0x800)
+VkPhysicalDeviceLimits.maxImageDimensionCube = 16384 (0x4000)
+VkPhysicalDeviceLimits.maxImageArrayLayers = 2048 (0x800)
+VkPhysicalDeviceLimits.maxTexelBufferElements = 65536 (0x10000)
+VkPhysicalDeviceLimits.maxUniformBufferRange = 134217728 (0x8000000)
+VkPhysicalDeviceLimits.maxStorageBufferRange = 134217728 (0x8000000)
+VkPhysicalDeviceLimits.maxPushConstantsSize = 128 (0x80)
+VkPhysicalDeviceLimits.maxMemoryAllocationCount = 4294967295 (0xffffffff)
+VkPhysicalDeviceLimits.maxSamplerAllocationCount = 4294967295 (0xffffffff)
+VkPhysicalDeviceLimits.bufferImageGranularity = 1
+VkPhysicalDeviceLimits.sparseAddressSpaceSize = 137438953472
+VkPhysicalDeviceLimits.maxBoundDescriptorSets = 4 (0x4)
+VkPhysicalDeviceLimits.maxPerStageDescriptorSamplers = 4294967295 (0xffffffff)
+VkPhysicalDeviceLimits.maxPerStageDescriptorUniformBuffers = 16 (0x10)
+VkPhysicalDeviceLimits.maxPerStageDescriptorStorageBuffers = 4294967295 (0xffffffff)
+VkPhysicalDeviceLimits.maxPerStageDescriptorSampledImages = 4294967295 (0xffffffff)
+VkPhysicalDeviceLimits.maxPerStageDescriptorStorageImages = 4294967295 (0xffffffff)
+VkPhysicalDeviceLimits.maxPerStageDescriptorInputAttachments = 4294967295 (0xffffffff)
+VkPhysicalDeviceLimits.maxPerStageResources = 4294967295 (0xffffffff)
+VkPhysicalDeviceLimits.maxDescriptorSetSamplers = 4294967295 (0xffffffff)
+VkPhysicalDeviceLimits.maxDescriptorSetUniformBuffers = 4294967295 (0xffffffff)
+VkPhysicalDeviceLimits.maxDescriptorSetUniformBuffersDynamic = 4294967295 (0xffffffff)
+VkPhysicalDeviceLimits.maxDescriptorSetStorageBuffers = 4294967295 (0xffffffff)
+VkPhysicalDeviceLimits.maxDescriptorSetStorageBuffersDynamic = 4294967295 (0xffffffff)
+VkPhysicalDeviceLimits.maxDescriptorSetSampledImages = 4294967295 (0xffffffff)
+VkPhysicalDeviceLimits.maxDescriptorSetStorageImages = 4294967295 (0xffffffff)
+VkPhysicalDeviceLimits.maxDescriptorSetInputAttachments = 4294967295 (0xffffffff)
+VkPhysicalDeviceLimits.maxVertexInputAttributes = 16 (0x10)
+VkPhysicalDeviceLimits.maxVertexInputBindings = 16 (0x10)
+VkPhysicalDeviceLimits.maxVertexInputAttributeOffset = 65535 (0xffff)
+VkPhysicalDeviceLimits.maxVertexInputBindingStride = 2147483648 (0x80000000)
+VkPhysicalDeviceLimits.maxVertexOutputComponents = 64 (0x40)
+VkPhysicalDeviceLimits.maxTessellationGenerationLevel = 64 (0x40)
+VkPhysicalDeviceLimits.maxTessellationPatchSize = 32 (0x20)
+VkPhysicalDeviceLimits.maxTessellationControlPerVertexInputComponents = 64 (0x40)
+VkPhysicalDeviceLimits.maxTessellationControlPerVertexOutputComponents = 64 (0x40)
+VkPhysicalDeviceLimits.maxTessellationControlPerPatchOutputComponents = 120 (0x78)
+VkPhysicalDeviceLimits.maxTessellationControlTotalOutputComponents = 2048 (0x800)
+VkPhysicalDeviceLimits.maxTessellationEvaluationInputComponents = 64 (0x40)
+VkPhysicalDeviceLimits.maxTessellationEvaluationOutputComponents = 64 (0x40)
+VkPhysicalDeviceLimits.maxGeometryShaderInvocations = 32 (0x20)
+VkPhysicalDeviceLimits.maxGeometryInputComponents = 64 (0x40)
+VkPhysicalDeviceLimits.maxGeometryOutputComponents = 64 (0x40)
+VkPhysicalDeviceLimits.maxGeometryOutputVertices = 256 (0x100)
+VkPhysicalDeviceLimits.maxGeometryTotalOutputComponents = 1024 (0x400)
+VkPhysicalDeviceLimits.maxFragmentInputComponents = 64 (0x40)
+VkPhysicalDeviceLimits.maxFragmentOutputAttachments = 8 (0x8)
+VkPhysicalDeviceLimits.maxFragmentDualSrcAttachments = 0 (0x0)
+VkPhysicalDeviceLimits.maxFragmentCombinedOutputResources = 8 (0x8)
+VkPhysicalDeviceLimits.maxComputeSharedMemorySize = 16384 (0x4000)
+VkPhysicalDeviceLimits.maxComputeWorkGroupCount = 65536 65536 65536
+VkPhysicalDeviceLimits.maxComputeWorkGroupInvocations = 512 (0x200)
+VkPhysicalDeviceLimits.maxComputeWorkGroupSize = 512 512 64
+VkPhysicalDeviceLimits.subPixelPrecisionBits = 8 (0x8)
+VkPhysicalDeviceLimits.subTexelPrecisionBits = 8 (0x8)
+VkPhysicalDeviceLimits.mipmapPrecisionBits = 4 (0x4)
+VkPhysicalDeviceLimits.maxDrawIndexedIndexValue = 4294967295 (0xffffffff)
+VkPhysicalDeviceLimits.maxDrawIndirectCount = 2147483648 (0x80000000)
+VkPhysicalDeviceLimits.maxSamplerLodBias = 15
+VkPhysicalDeviceLimits.maxSamplerAnisotropy = 16
+VkPhysicalDeviceLimits.maxViewports = 1 (0x1)
+VkPhysicalDeviceLimits.maxViewportDimensions = 16384 16384
+VkPhysicalDeviceLimits.viewportBoundsRange = -32768 32768
+VkPhysicalDeviceLimits.viewportSubPixelBits = 0 (0x0)
+VkPhysicalDeviceLimits.minMemoryMapAlignment = 64
+VkPhysicalDeviceLimits.minTexelBufferOffsetAlignment = 4
+VkPhysicalDeviceLimits.minUniformBufferOffsetAlignment = 4
+VkPhysicalDeviceLimits.minStorageBufferOffsetAlignment = 4
+VkPhysicalDeviceLimits.minTexelOffset = -8
+VkPhysicalDeviceLimits.maxTexelOffset = 7 (0x7)
+VkPhysicalDeviceLimits.minTexelGatherOffset = 0
+VkPhysicalDeviceLimits.maxTexelGatherOffset = 0 (0x0)
+VkPhysicalDeviceLimits.minInterpolationOffset = -0.5
+VkPhysicalDeviceLimits.maxInterpolationOffset = 0.5
+VkPhysicalDeviceLimits.subPixelInterpolationOffsetBits = 4 (0x4)
+VkPhysicalDeviceLimits.maxFramebufferWidth = 16384 (0x4000)
+VkPhysicalDeviceLimits.maxFramebufferHeight = 16384 (0x4000)
+VkPhysicalDeviceLimits.maxFramebufferLayers = 2048 (0x800)
+VkPhysicalDeviceLimits.framebufferColorSampleCounts = 15 (0xf)
+VkPhysicalDeviceLimits.framebufferDepthSampleCounts = 15 (0xf)
+VkPhysicalDeviceLimits.framebufferStencilSampleCounts = 15 (0xf)
+VkPhysicalDeviceLimits.framebufferNoAttachmentsSampleCounts = 15 (0xf)
+VkPhysicalDeviceLimits.maxColorAttachments = 8 (0x8)
+VkPhysicalDeviceLimits.sampledImageColorSampleCounts = 15 (0xf)
+VkPhysicalDeviceLimits.sampledImageIntegerSampleCounts = 15 (0xf)
+VkPhysicalDeviceLimits.sampledImageDepthSampleCounts = 15 (0xf)
+VkPhysicalDeviceLimits.sampledImageStencilSampleCounts = 15 (0xf)
+VkPhysicalDeviceLimits.storageImageSampleCounts = 15 (0xf)
+VkPhysicalDeviceLimits.maxSampleMaskWords = 1 (0x1)
+VkPhysicalDeviceLimits.timestampComputeAndGraphics = 0 (0x0)
+VkPhysicalDeviceLimits.timestampPeriod = 0
+VkPhysicalDeviceLimits.maxClipDistances = 8 (0x8)
+VkPhysicalDeviceLimits.maxCullDistances = 8 (0x8)
+VkPhysicalDeviceLimits.maxCombinedClipAndCullDistances = 8 (0x8)
+VkPhysicalDeviceLimits.discreteQueuePriorities = 2 (0x2)
+VkPhysicalDeviceLimits.pointSizeRange = 1 511
+VkPhysicalDeviceLimits.lineWidthRange = 1 16
+VkPhysicalDeviceLimits.pointSizeGranularity = 0.0625
+VkPhysicalDeviceLimits.lineWidthGranularity = 0.0625
+VkPhysicalDeviceLimits.strictLines = 1 (0x1)
+VkPhysicalDeviceLimits.standardSampleLocations = 1 (0x1)
+VkPhysicalDeviceLimits.optimalBufferCopyOffsetAlignment = 4
+VkPhysicalDeviceLimits.optimalBufferCopyRowPitchAlignment = 4
+VkPhysicalDeviceLimits.nonCoherentAtomSize = 64
+VkPhysicalDeviceSparseProperties.residencyStandard2DBlockShape = 1 (0x1)
+VkPhysicalDeviceSparseProperties.residencyStandard2DMultisampleBlockShape = 0 (0x0)
+VkPhysicalDeviceSparseProperties.residencyStandard3DBlockShape = 1 (0x1)
+VkPhysicalDeviceSparseProperties.residencyAlignedMipSize = 0 (0x0)
+VkPhysicalDeviceSparseProperties.residencyNonResidentStrict = 0 (0x0)
+VkPhysicalDeviceFeatures.robustBufferAccess = 1 (0x1)
+VkPhysicalDeviceFeatures.fullDrawIndexUint32 = 1 (0x1)
+VkPhysicalDeviceFeatures.imageCubeArray = 1 (0x1)
+VkPhysicalDeviceFeatures.independentBlend = 1 (0x1)
+VkPhysicalDeviceFeatures.geometryShader = 1 (0x1)
+VkPhysicalDeviceFeatures.tessellationShader = 1 (0x1)
+VkPhysicalDeviceFeatures.sampleRateShading = 1 (0x1)
+VkPhysicalDeviceFeatures.dualSrcBlend = 0 (0x0)
+VkPhysicalDeviceFeatures.logicOp = 1 (0x1)
+VkPhysicalDeviceFeatures.multiDrawIndirect = 1 (0x1)
+VkPhysicalDeviceFeatures.drawIndirectFirstInstance = 1 (0x1)
+VkPhysicalDeviceFeatures.depthClamp = 1 (0x1)
+VkPhysicalDeviceFeatures.depthBiasClamp = 1 (0x1)
+VkPhysicalDeviceFeatures.fillModeNonSolid = 0 (0x0)
+VkPhysicalDeviceFeatures.depthBounds = 0 (0x0)
+VkPhysicalDeviceFeatures.wideLines = 1 (0x1)
+VkPhysicalDeviceFeatures.largePoints = 1 (0x1)
+VkPhysicalDeviceFeatures.alphaToOne = 1 (0x1)
+VkPhysicalDeviceFeatures.multiViewport = 0 (0x0)
+VkPhysicalDeviceFeatures.samplerAnisotropy = 0 (0x0)
+VkPhysicalDeviceFeatures.textureCompressionETC2 = 1 (0x1)
+VkPhysicalDeviceFeatures.textureCompressionASTC_LDR = 1 (0x1)
+VkPhysicalDeviceFeatures.textureCompressionBC = 0 (0x0)
+VkPhysicalDeviceFeatures.occlusionQueryPrecise = 1 (0x1)
+VkPhysicalDeviceFeatures.pipelineStatisticsQuery = 0 (0x0)
+VkPhysicalDeviceFeatures.vertexPipelineStoresAndAtomics = 1 (0x1)
+VkPhysicalDeviceFeatures.fragmentStoresAndAtomics = 1 (0x1)
+VkPhysicalDeviceFeatures.shaderTessellationAndGeometryPointSize = 1 (0x1)
+VkPhysicalDeviceFeatures.shaderImageGatherExtended = 0 (0x0)
+VkPhysicalDeviceFeatures.shaderStorageImageExtendedFormats = 1 (0x1)
+VkPhysicalDeviceFeatures.shaderStorageImageMultisample = 1 (0x1)
+VkPhysicalDeviceFeatures.shaderStorageImageReadWithoutFormat = 1 (0x1)
+VkPhysicalDeviceFeatures.shaderStorageImageWriteWithoutFormat = 1 (0x1)
+VkPhysicalDeviceFeatures.shaderUniformBufferArrayDynamicIndexing = 1 (0x1)
+VkPhysicalDeviceFeatures.shaderSampledImageArrayDynamicIndexing = 1 (0x1)
+VkPhysicalDeviceFeatures.shaderStorageBufferArrayDynamicIndexing = 1 (0x1)
+VkPhysicalDeviceFeatures.shaderStorageImageArrayDynamicIndexing = 1 (0x1)
+VkPhysicalDeviceFeatures.shaderClipDistance = 1 (0x1)
+VkPhysicalDeviceFeatures.shaderCullDistance = 1 (0x1)
+VkPhysicalDeviceFeatures.shaderFloat64 = 0 (0x0)
+VkPhysicalDeviceFeatures.shaderInt64 = 1 (0x1)
+VkPhysicalDeviceFeatures.shaderInt16 = 1 (0x1)
+VkPhysicalDeviceFeatures.shaderResourceResidency = 0 (0x0)
+VkPhysicalDeviceFeatures.shaderResourceMinLod = 0 (0x0)
+VkPhysicalDeviceFeatures.sparseBinding = 0 (0x0)
+VkPhysicalDeviceFeatures.sparseResidencyBuffer = 0 (0x0)
+VkPhysicalDeviceFeatures.sparseResidencyImage2D = 0 (0x0)
+VkPhysicalDeviceFeatures.sparseResidencyImage3D = 0 (0x0)
+VkPhysicalDeviceFeatures.sparseResidency2Samples = 0 (0x0)
+VkPhysicalDeviceFeatures.sparseResidency4Samples = 0 (0x0)
+VkPhysicalDeviceFeatures.sparseResidency8Samples = 0 (0x0)
+VkPhysicalDeviceFeatures.sparseResidency16Samples = 0 (0x0)
+VkPhysicalDeviceFeatures.sparseResidencyAliased = 0 (0x0)
+VkPhysicalDeviceFeatures.variableMultisampleRate = 0 (0x0)
+VkPhysicalDeviceFeatures.inheritedQueries = 0 (0x0)
+VkPhysicalDeviceSamplerFilterMinmaxProperties: not chained (VK_EXT_sampler_filter_minmax not advertised)
+VkPhysicalDeviceSubgroupSizeControlProperties: not chained (VK_EXT_subgroup_size_control not advertised)
+VkPhysicalDeviceExternalMemoryHostPropertiesEXT: not chained (VK_EXT_external_memory_host not advertised)
+VkPhysicalDeviceTransformFeedbackPropertiesEXT: not chained (VK_EXT_transform_feedback not advertised)
+VkPhysicalDeviceRobustness2PropertiesEXT: not chained (VK_EXT_robustness2 not advertised)
+VkPhysicalDeviceShaderAtomicInt64Features: not chained (VK_KHR_shader_atomic_int64 not advertised)
+VkPhysicalDeviceSubgroupSizeControlFeatures: not chained (VK_EXT_subgroup_size_control not advertised)
+VkPhysicalDeviceTransformFeedbackFeaturesEXT: not chained (VK_EXT_transform_feedback not advertised)
+VkPhysicalDeviceRobustness2FeaturesEXT: not chained (VK_EXT_robustness2 not advertised)
+VkPhysicalDeviceDynamicRenderingFeatures: not chained (VK_KHR_dynamic_rendering not advertised)
+VkPhysicalDeviceExtendedDynamicStateFeaturesEXT: not chained (VK_EXT_extended_dynamic_state not advertised)
+VkPhysicalDeviceShaderDemoteToHelperInvocationFeatures: not chained (VK_EXT_shader_demote_to_helper_invocation not advertised)
+VkPhysicalDeviceMaintenance4Features: not chained (VK_KHR_maintenance4 not advertised)
+VkPhysicalDeviceSubgroupProperties.subgroupSize = 128 (0x80)
+VkPhysicalDeviceSubgroupProperties.supportedStages = 63 (0x3f)
+VkPhysicalDeviceSubgroupProperties.supportedOperations = 255 (0xff)
+VkPhysicalDeviceSubgroupProperties.quadOperationsInAllStages = 0 (0x0)
+VkPhysicalDeviceIDProperties.deviceUUID = 33352033203430382031303100000000
+VkPhysicalDeviceIDProperties.driverUUID = 36313333313130000000000000000000
+VkPhysicalDeviceIDProperties.deviceLUID = 0000000000000000
+VkPhysicalDeviceIDProperties.deviceNodeMask = 0 (0x0)
+VkPhysicalDeviceIDProperties.deviceLUIDValid = 0 (0x0)
+VkPhysicalDeviceMaintenance3Properties.maxPerSetDescriptors = 4294967295 (0xffffffff)
+VkPhysicalDeviceMaintenance3Properties.maxMemoryAllocationSize = 1073741824
+VkPhysicalDeviceMultiviewProperties.maxMultiviewViewCount = 6 (0x6)
+VkPhysicalDeviceMultiviewProperties.maxMultiviewInstanceIndex = 134217727 (0x7ffffff)
+VkPhysicalDevicePointClippingProperties.pointClippingBehavior = 1
+VkPhysicalDeviceProtectedMemoryProperties.protectedNoFault = 1 (0x1)
+VkPhysicalDeviceDriverProperties.driverID = 7
+VkPhysicalDeviceDriverProperties.driverName = PowerVR B-Series Vulkan Driver
+VkPhysicalDeviceDriverProperties.driverInfo = 1.15@6133110
+VkPhysicalDeviceDriverProperties.conformanceVersion = 1.2.6.0
+VkPhysicalDeviceFloatControlsProperties.denormBehaviorIndependence = 0
+VkPhysicalDeviceFloatControlsProperties.roundingModeIndependence = 2
+VkPhysicalDeviceFloatControlsProperties.shaderSignedZeroInfNanPreserveFloat16 = 1 (0x1)
+VkPhysicalDeviceFloatControlsProperties.shaderSignedZeroInfNanPreserveFloat32 = 1 (0x1)
+VkPhysicalDeviceFloatControlsProperties.shaderSignedZeroInfNanPreserveFloat64 = 1 (0x1)
+VkPhysicalDeviceFloatControlsProperties.shaderDenormPreserveFloat16 = 0 (0x0)
+VkPhysicalDeviceFloatControlsProperties.shaderDenormPreserveFloat32 = 0 (0x0)
+VkPhysicalDeviceFloatControlsProperties.shaderDenormPreserveFloat64 = 0 (0x0)
+VkPhysicalDeviceFloatControlsProperties.shaderDenormFlushToZeroFloat16 = 0 (0x0)
+VkPhysicalDeviceFloatControlsProperties.shaderDenormFlushToZeroFloat32 = 0 (0x0)
+VkPhysicalDeviceFloatControlsProperties.shaderDenormFlushToZeroFloat64 = 0 (0x0)
+VkPhysicalDeviceFloatControlsProperties.shaderRoundingModeRTEFloat16 = 0 (0x0)
+VkPhysicalDeviceFloatControlsProperties.shaderRoundingModeRTEFloat32 = 0 (0x0)
+VkPhysicalDeviceFloatControlsProperties.shaderRoundingModeRTEFloat64 = 0 (0x0)
+VkPhysicalDeviceFloatControlsProperties.shaderRoundingModeRTZFloat16 = 1 (0x1)
+VkPhysicalDeviceFloatControlsProperties.shaderRoundingModeRTZFloat32 = 1 (0x1)
+VkPhysicalDeviceFloatControlsProperties.shaderRoundingModeRTZFloat64 = 1 (0x1)
+VkPhysicalDeviceDescriptorIndexingProperties.maxUpdateAfterBindDescriptorsInAllPools = 4294967295 (0xffffffff)
+VkPhysicalDeviceDescriptorIndexingProperties.shaderUniformBufferArrayNonUniformIndexingNative = 1 (0x1)
+VkPhysicalDeviceDescriptorIndexingProperties.shaderSampledImageArrayNonUniformIndexingNative = 1 (0x1)
+VkPhysicalDeviceDescriptorIndexingProperties.shaderStorageBufferArrayNonUniformIndexingNative = 1 (0x1)
+VkPhysicalDeviceDescriptorIndexingProperties.shaderStorageImageArrayNonUniformIndexingNative = 1 (0x1)
+VkPhysicalDeviceDescriptorIndexingProperties.shaderInputAttachmentArrayNonUniformIndexingNative = 1 (0x1)
+VkPhysicalDeviceDescriptorIndexingProperties.robustBufferAccessUpdateAfterBind = 1 (0x1)
+VkPhysicalDeviceDescriptorIndexingProperties.quadDivergentImplicitLod = 1 (0x1)
+VkPhysicalDeviceDescriptorIndexingProperties.maxPerStageDescriptorUpdateAfterBindSamplers = 4294967295 (0xffffffff)
+VkPhysicalDeviceDescriptorIndexingProperties.maxPerStageDescriptorUpdateAfterBindUniformBuffers = 16 (0x10)
+VkPhysicalDeviceDescriptorIndexingProperties.maxPerStageDescriptorUpdateAfterBindStorageBuffers = 4294967295 (0xffffffff)
+VkPhysicalDeviceDescriptorIndexingProperties.maxPerStageDescriptorUpdateAfterBindSampledImages = 4294967295 (0xffffffff)
+VkPhysicalDeviceDescriptorIndexingProperties.maxPerStageDescriptorUpdateAfterBindStorageImages = 4294967295 (0xffffffff)
+VkPhysicalDeviceDescriptorIndexingProperties.maxPerStageDescriptorUpdateAfterBindInputAttachments = 4294967295 (0xffffffff)
+VkPhysicalDeviceDescriptorIndexingProperties.maxPerStageUpdateAfterBindResources = 4294967295 (0xffffffff)
+VkPhysicalDeviceDescriptorIndexingProperties.maxDescriptorSetUpdateAfterBindSamplers = 4294967295 (0xffffffff)
+VkPhysicalDeviceDescriptorIndexingProperties.maxDescriptorSetUpdateAfterBindUniformBuffers = 4294967295 (0xffffffff)
+VkPhysicalDeviceDescriptorIndexingProperties.maxDescriptorSetUpdateAfterBindUniformBuffersDynamic = 4294967295 (0xffffffff)
+VkPhysicalDeviceDescriptorIndexingProperties.maxDescriptorSetUpdateAfterBindStorageBuffers = 4294967295 (0xffffffff)
+VkPhysicalDeviceDescriptorIndexingProperties.maxDescriptorSetUpdateAfterBindStorageBuffersDynamic = 4294967295 (0xffffffff)
+VkPhysicalDeviceDescriptorIndexingProperties.maxDescriptorSetUpdateAfterBindSampledImages = 4294967295 (0xffffffff)
+VkPhysicalDeviceDescriptorIndexingProperties.maxDescriptorSetUpdateAfterBindStorageImages = 4294967295 (0xffffffff)
+VkPhysicalDeviceDescriptorIndexingProperties.maxDescriptorSetUpdateAfterBindInputAttachments = 4294967295 (0xffffffff)
+VkPhysicalDeviceTimelineSemaphoreProperties.maxTimelineSemaphoreValueDifference = 4294967295
+VkPhysicalDeviceDepthStencilResolveProperties.supportedDepthResolveModes = 15 (0xf)
+VkPhysicalDeviceDepthStencilResolveProperties.supportedStencilResolveModes = 13 (0xd)
+VkPhysicalDeviceDepthStencilResolveProperties.independentResolveNone = 1 (0x1)
+VkPhysicalDeviceDepthStencilResolveProperties.independentResolve = 1 (0x1)
+VkPhysicalDevicePushDescriptorPropertiesKHR.maxPushDescriptors = 32 (0x20)
+VkPhysicalDeviceCustomBorderColorPropertiesEXT.maxCustomBorderColorSamplers = 2043 (0x7fb)
+VkPhysicalDeviceLineRasterizationPropertiesEXT.lineSubPixelPrecisionBits = 8 (0x8)
+VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT.maxVertexAttribDivisor = 4294967295 (0xffffffff)
+VkPhysicalDevice16BitStorageFeatures.storageBuffer16BitAccess = 1 (0x1)
+VkPhysicalDevice16BitStorageFeatures.uniformAndStorageBuffer16BitAccess = 1 (0x1)
+VkPhysicalDevice16BitStorageFeatures.storagePushConstant16 = 1 (0x1)
+VkPhysicalDevice16BitStorageFeatures.storageInputOutput16 = 1 (0x1)
+VkPhysicalDeviceMultiviewFeatures.multiview = 1 (0x1)
+VkPhysicalDeviceMultiviewFeatures.multiviewGeometryShader = 1 (0x1)
+VkPhysicalDeviceMultiviewFeatures.multiviewTessellationShader = 1 (0x1)
+VkPhysicalDeviceVariablePointersFeatures.variablePointersStorageBuffer = 1 (0x1)
+VkPhysicalDeviceVariablePointersFeatures.variablePointers = 1 (0x1)
+VkPhysicalDeviceProtectedMemoryFeatures.protectedMemory = 0 (0x0)
+VkPhysicalDeviceSamplerYcbcrConversionFeatures.samplerYcbcrConversion = 1 (0x1)
+VkPhysicalDeviceShaderDrawParametersFeatures.shaderDrawParameters = 1 (0x1)
+VkPhysicalDevice8BitStorageFeatures.storageBuffer8BitAccess = 1 (0x1)
+VkPhysicalDevice8BitStorageFeatures.uniformAndStorageBuffer8BitAccess = 1 (0x1)
+VkPhysicalDevice8BitStorageFeatures.storagePushConstant8 = 1 (0x1)
+VkPhysicalDeviceShaderFloat16Int8Features.shaderFloat16 = 1 (0x1)
+VkPhysicalDeviceShaderFloat16Int8Features.shaderInt8 = 1 (0x1)
+VkPhysicalDeviceDescriptorIndexingFeatures.shaderInputAttachmentArrayDynamicIndexing = 1 (0x1)
+VkPhysicalDeviceDescriptorIndexingFeatures.shaderUniformTexelBufferArrayDynamicIndexing = 1 (0x1)
+VkPhysicalDeviceDescriptorIndexingFeatures.shaderStorageTexelBufferArrayDynamicIndexing = 1 (0x1)
+VkPhysicalDeviceDescriptorIndexingFeatures.shaderUniformBufferArrayNonUniformIndexing = 1 (0x1)
+VkPhysicalDeviceDescriptorIndexingFeatures.shaderSampledImageArrayNonUniformIndexing = 1 (0x1)
+VkPhysicalDeviceDescriptorIndexingFeatures.shaderStorageBufferArrayNonUniformIndexing = 1 (0x1)
+VkPhysicalDeviceDescriptorIndexingFeatures.shaderStorageImageArrayNonUniformIndexing = 1 (0x1)
+VkPhysicalDeviceDescriptorIndexingFeatures.shaderInputAttachmentArrayNonUniformIndexing = 1 (0x1)
+VkPhysicalDeviceDescriptorIndexingFeatures.shaderUniformTexelBufferArrayNonUniformIndexing = 1 (0x1)
+VkPhysicalDeviceDescriptorIndexingFeatures.shaderStorageTexelBufferArrayNonUniformIndexing = 1 (0x1)
+VkPhysicalDeviceDescriptorIndexingFeatures.descriptorBindingUniformBufferUpdateAfterBind = 1 (0x1)
+VkPhysicalDeviceDescriptorIndexingFeatures.descriptorBindingSampledImageUpdateAfterBind = 1 (0x1)
+VkPhysicalDeviceDescriptorIndexingFeatures.descriptorBindingStorageImageUpdateAfterBind = 1 (0x1)
+VkPhysicalDeviceDescriptorIndexingFeatures.descriptorBindingStorageBufferUpdateAfterBind = 1 (0x1)
+VkPhysicalDeviceDescriptorIndexingFeatures.descriptorBindingUniformTexelBufferUpdateAfterBind = 1 (0x1)
+VkPhysicalDeviceDescriptorIndexingFeatures.descriptorBindingStorageTexelBufferUpdateAfterBind = 1 (0x1)
+VkPhysicalDeviceDescriptorIndexingFeatures.descriptorBindingUpdateUnusedWhilePending = 1 (0x1)
+VkPhysicalDeviceDescriptorIndexingFeatures.descriptorBindingPartiallyBound = 1 (0x1)
+VkPhysicalDeviceDescriptorIndexingFeatures.descriptorBindingVariableDescriptorCount = 1 (0x1)
+VkPhysicalDeviceDescriptorIndexingFeatures.runtimeDescriptorArray = 1 (0x1)
+VkPhysicalDeviceScalarBlockLayoutFeatures.scalarBlockLayout = 1 (0x1)
+VkPhysicalDeviceVulkanMemoryModelFeatures.vulkanMemoryModel = 1 (0x1)
+VkPhysicalDeviceVulkanMemoryModelFeatures.vulkanMemoryModelDeviceScope = 1 (0x1)
+VkPhysicalDeviceVulkanMemoryModelFeatures.vulkanMemoryModelAvailabilityVisibilityChains = 1 (0x1)
+VkPhysicalDeviceImagelessFramebufferFeatures.imagelessFramebuffer = 1 (0x1)
+VkPhysicalDeviceUniformBufferStandardLayoutFeatures.uniformBufferStandardLayout = 1 (0x1)
+VkPhysicalDeviceShaderSubgroupExtendedTypesFeatures.shaderSubgroupExtendedTypes = 1 (0x1)
+VkPhysicalDeviceSeparateDepthStencilLayoutsFeatures.separateDepthStencilLayouts = 1 (0x1)
+VkPhysicalDeviceHostQueryResetFeatures.hostQueryReset = 1 (0x1)
+VkPhysicalDeviceTimelineSemaphoreFeatures.timelineSemaphore = 1 (0x1)
+VkPhysicalDeviceBufferDeviceAddressFeatures.bufferDeviceAddress = 1 (0x1)
+VkPhysicalDeviceBufferDeviceAddressFeatures.bufferDeviceAddressCaptureReplay = 1 (0x1)
+VkPhysicalDeviceBufferDeviceAddressFeatures.bufferDeviceAddressMultiDevice = 0 (0x0)
+VkPhysicalDeviceSynchronization2Features.synchronization2 = 1 (0x1)
+VkPhysicalDevicePipelineCreationCacheControlFeatures.pipelineCreationCacheControl = 1 (0x1)
+VkPhysicalDeviceImageRobustnessFeatures.robustImageAccess = 1 (0x1)
+VkPhysicalDeviceCustomBorderColorFeaturesEXT.customBorderColors = 1 (0x1)
+VkPhysicalDeviceCustomBorderColorFeaturesEXT.customBorderColorWithoutFormat = 1 (0x1)
+VkPhysicalDeviceLineRasterizationFeaturesEXT.rectangularLines = 1 (0x1)
+VkPhysicalDeviceLineRasterizationFeaturesEXT.bresenhamLines = 0 (0x0)
+VkPhysicalDeviceLineRasterizationFeaturesEXT.smoothLines = 0 (0x0)
+VkPhysicalDeviceLineRasterizationFeaturesEXT.stippledRectangularLines = 0 (0x0)
+VkPhysicalDeviceLineRasterizationFeaturesEXT.stippledBresenhamLines = 0 (0x0)
+VkPhysicalDeviceLineRasterizationFeaturesEXT.stippledSmoothLines = 0 (0x0)
+VkPhysicalDeviceIndexTypeUint8FeaturesEXT.indexTypeUint8 = 1 (0x1)
+VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT.vertexAttributeInstanceRateDivisor = 1 (0x1)
+VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT.vertexAttributeInstanceRateZeroDivisor = 1 (0x1)
+memoryHeap 0: size 6442450944 flags 0x1
+memoryType 0: flags 0x1 heap 0
+memoryType 1: flags 0x7 heap 0
+memoryType 2: flags 0xb heap 0
+queueFamily 0: flags 0x7 count 2 timestampValidBits 0 granularity 1x1x1
+== end of capabilities

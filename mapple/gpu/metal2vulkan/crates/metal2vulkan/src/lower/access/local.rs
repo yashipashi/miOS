@@ -121,7 +121,7 @@ use crate::pipeline::sym::Stage;
 use crate::spirv::builder::constructs::{ArmEnd, ArmFn};
 use crate::spirv::builder::{FunctionBuilder, ModuleBuilder};
 use crate::spirv::error::BResult;
-use crate::spirv::ids::{DemoteTy, GlobalId, Value as SValue};
+use crate::spirv::ids::{DemoteTy, FuncId, GlobalId, Value as SValue};
 use crate::spirv::ir::{
     BinOp, ConstBits, Constant, GlslOp, MemAccess, StorageClass, Type as SType,
 };
@@ -470,6 +470,11 @@ pub struct LocalPlan {
     /// a null initializer, so the function's threadgroup memory reads zero until it writes it
     /// ([`zero_threadgroup`]).
     pub zeroed: bool,
+    /// mapple: on a profile without `shaderZeroInitializeWorkgroupMemory`, the `zeroed`
+    /// variables are declared without an initializer and zeroed by stores instead: the entry
+    /// wrapper ([`wrap_entry`]) has every invocation store zero to its share of their elements,
+    /// then meet a workgroup barrier, before the body runs.
+    pub zero_by_stores: bool,
 }
 
 impl LocalPlan {
@@ -643,17 +648,159 @@ fn count_and_init(
 /// Record that the function's threadgroup memory, a `Workgroup` variable, is declared with a null
 /// initializer, so it starts at zero: `Unsupported{ZeroedThreadgroupMemory}` on a profile without
 /// `shaderZeroInitializeWorkgroupMemory`, which Vulkan requires of any initializer there.
+///
+/// mapple: without the feature the memory is zeroed by stores ([`LocalPlan::zero_by_stores`]) in
+/// a kernel, object or mesh function, whose workgroup's invocations all run the entry wrapper;
+/// any other stage keeps the refusal.
 fn zero_threadgroup(cx: &mut SelectCx<'_>) -> Result<(), Error> {
     let feature = VkFeature::ShaderZeroInitializeWorkgroupMemory;
     if !cx.profile.fields().enabled.features.contains(&feature) {
-        return Err(Unsupported::needs(
-            Feature::ZeroedThreadgroupMemory,
-            Capability::Feature(feature),
-        )
-        .into());
+        if !matches!(cx.stage, Stage::Kernel | Stage::Object | Stage::Mesh) {
+            return Err(Unsupported::needs(
+                Feature::ZeroedThreadgroupMemory,
+                Capability::Feature(feature),
+            )
+            .into());
+        }
+        cx.families.access.local.zero_by_stores = true;
     }
     cx.families.access.local.zeroed = true;
     Ok(())
+}
+
+/// mapple: the builtins the zeroing wrapper ([`wrap_entry`]) reads: its thread and its
+/// threadgroup's threads (`dispatch::plan_kernel` derives them).
+pub const ZERO_BUILTINS: [crate::lower::dispatch::KernelBuiltin; 2] = [
+    crate::lower::dispatch::KernelBuiltin::ThreadIndexInThreadgroup,
+    crate::lower::dispatch::KernelBuiltin::ThreadsPerThreadgroup,
+];
+
+/// mapple: whether the entry is wrapped by [`wrap_entry`] and so reads [`ZERO_BUILTINS`].
+pub fn zeroes_by_stores(plan: &LocalPlan) -> bool {
+    plan.zeroed && plan.zero_by_stores
+}
+
+/// mapple: the zeroing entry wrapper ([`LocalPlan::zero_by_stores`]): a new entry function in
+/// which each invocation stores zero to elements `lin, lin + n, ...` of each `Workgroup` variable
+/// of the function's threadgroup memory (the arena's array and every typed threadgroup object),
+/// `lin` its index in the threadgroup and `n` the threadgroup's threads, then meets a workgroup
+/// barrier over workgroup memory, then calls `body`. It runs outside every other wrapper and
+/// before every entry hook, so each invocation of the workgroup runs it, the barrier in uniform
+/// control flow, before any of them can return early. Any other function's body is its entry.
+pub fn wrap_entry(cx: &mut EmitCx<'_>, mb: &mut ModuleBuilder, body: FuncId) -> BResult<FuncId> {
+    if !zeroes_by_stores(&cx.plan.families.access.local) {
+        return Ok(body);
+    }
+    let decl = &cx.decl.families.access.local;
+    let mut globals: Vec<GlobalId> = Vec::new();
+    if let Some(g) = decl.tg.as_ref().and_then(|t| t.decl.global) {
+        globals.push(g);
+    }
+    globals.extend(
+        decl.typed
+            .iter()
+            .filter(|(h, _)| matches!(h, Home::Shared(_)))
+            .map(|&(_, g)| g),
+    );
+    let void = mb.ty(SType::Void)?;
+    let mut fb = mb.function(void)?;
+    let (lin, n) = {
+        let decl: &crate::lower::emit::Declared = cx.decl;
+        let Some(k) = decl.families.dispatch.kernel.as_ref() else {
+            return Err(cx.fail("zeroed threadgroup memory without the kernel's dispatch"));
+        };
+        let mut region = |fb: &mut FunctionBuilder<'_>| {
+            cx.push_field(fb, crate::pipeline::sym::PushField::DispatchRegion)
+        };
+        let lin = k.value(&mut fb, ZERO_BUILTINS[0], &mut region)?;
+        let threads = k.value(&mut fb, ZERO_BUILTINS[1], &mut region)?;
+        (lin, threads)
+    };
+    // The threadgroup's threads: the product of its size's three axes.
+    let [tx, ty, tz] = [0, 1, 2].map(|i| fb.composite_extract(n, &[i]));
+    let txy = fb.binary(BinOp::IMul, tx?, ty?)?;
+    let n = fb.binary(BinOp::IMul, txy, tz?)?;
+    let coherence = crate::lower::sync::memory_model::coherence(cx.plan);
+    for g in globals {
+        let gv = fb.module().global(g)?;
+        if gv.class != StorageClass::Workgroup {
+            continue;
+        }
+        let pointee = gv.pointee;
+        let ptr = fb.module().global_value(g)?;
+        match fb.module().types().get(pointee)?.clone() {
+            SType::Array { elem, len, .. } => {
+                let null = fb.module().constant(Constant::Null { ty: elem })?;
+                let null = fb.module().const_value(null)?;
+                let limit = fb.module().const_value(len)?;
+                zero_strided(&mut fb, (lin, n), limit, move |fb, k| {
+                    let p = fb.access_chain(ptr, &[k])?;
+                    let access = coherence.access(fb, MemAccess::default(), true)?;
+                    fb.store(p, null, access)
+                })?;
+            }
+            _ => {
+                let null = fb.module().constant(Constant::Null { ty: pointee })?;
+                let null = fb.module().const_value(null)?;
+                let zero = k32(&mut fb, 0)?;
+                let first = fb.binary(BinOp::IEqual, lin, zero)?;
+                let arm: ArmFn<'_, ()> = Box::new(move |fb, _| {
+                    let access = coherence.access(fb, MemAccess::default(), true)?;
+                    fb.store(ptr, null, access)?;
+                    Ok(ArmEnd::FallThrough(Vec::new()))
+                });
+                fb.if_(&mut (), first, arm, None)?;
+            }
+        }
+    }
+    let flags = crate::air::intrinsics::MemFlags {
+        threadgroup: true,
+        ..Default::default()
+    };
+    let model = crate::lower::sync::barrier::memory_model(cx.plan);
+    let sem = crate::lower::sync::barrier::semantics(
+        flags,
+        crate::spirv::ir::MemoryOrder::AcquireRelease,
+        model,
+    );
+    fb.control_barrier(
+        crate::spirv::ir::Scope::Workgroup,
+        crate::spirv::ir::Scope::Workgroup,
+        sem,
+    )?;
+    fb.call(body, &[])?;
+    fb.ret(None)?;
+    fb.finish()
+}
+
+/// mapple: run `each(k)` for `k = lin, lin + n, ...` below `limit` (a `u32`).
+fn zero_strided<'f>(
+    fb: &mut FunctionBuilder<'_>,
+    (lin, n): (SValue, SValue),
+    limit: SValue,
+    each: impl FnOnce(&mut FunctionBuilder<'_>, SValue) -> BResult<()> + 'f,
+) -> BResult<()> {
+    use crate::spirv::builder::constructs::{LoopFn, LoopSpec};
+    let u = fb.module().ty(SType::Int {
+        width: 32,
+        signed: false,
+    })?;
+    let var = fb.local_var(u, None)?;
+    let counter = fb.var_ptr(var)?;
+    fb.store(counter, lin, MemAccess::default())?;
+    let body: LoopFn<'f, ()> = Box::new(move |fb, cx, lc| {
+        let k = fb.load(counter, MemAccess::default())?;
+        let done = fb.binary(BinOp::UGreaterThanEqual, k, limit)?;
+        let exit: ArmFn<'_, ()> = Box::new(move |fb, _| {
+            lc.break_(fb)?;
+            Ok(ArmEnd::Exits)
+        });
+        fb.if_(cx, done, exit, None)?;
+        let next = fb.binary(BinOp::IAdd, k, n)?;
+        fb.store(counter, next, MemAccess::default())?;
+        each(fb, k)
+    });
+    fb.loop_(&mut (), LoopSpec::default(), body)
 }
 
 /// The private arena of `size` bytes in device memory (`ArenaLayout::device`): a slot of
@@ -1139,11 +1286,15 @@ pub fn declare(mb: &mut ModuleBuilder, plan: &Plan) -> BResult<LocalDecl> {
     let p = &plan.families.access.local;
     let mut typed = Vec::with_capacity(p.typed.len());
     for o in &p.typed {
-        typed.push((o.home, declare_typed(mb, o, p.zeroed)?));
+        typed.push((o.home, declare_typed(mb, o, p.zeroed && !p.zero_by_stores)?));
     }
     Ok(LocalDecl {
         tg: match &p.tg {
-            Some(shape) => Some(arena::declare_threadgroup(mb, shape, p.zeroed)?),
+            Some(shape) => Some(arena::declare_threadgroup(
+                mb,
+                shape,
+                p.zeroed && !p.zero_by_stores,
+            )?),
             None => None,
         },
         private: match p.private {

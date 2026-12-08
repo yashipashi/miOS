@@ -16,6 +16,7 @@
 
 #if defined(MT6781)
 #include <IOKit/IOLib.h>
+#include <pexpert/pexpert.h>
 #include "MTKIO.h"
 
 /* ---- GPIO ---- */
@@ -30,6 +31,7 @@
 OSDefineMetaClassAndStructors(MTKGPIO, IOService);
 
 static MTKGPIO *gMappleGPIO;
+static MTKI2C *gDevonnBacklightBus;
 
 bool
 MTKGPIO::start(IOService *provider)
@@ -101,6 +103,7 @@ MTKGPIO::getInput(uint32_t pin, bool *high)
 
 /* ---- I2C ---- */
 
+#define I2C_SLAVE_ADDR1         0x94
 #define I2C_DATA_PORT           0x00
 #define I2C_SLAVE_ADDR          0x04
 #define I2C_INTR_MASK           0x08
@@ -145,7 +148,7 @@ MTKGPIO::getInput(uint32_t pin, bool *high)
 
 OSDefineMetaClassAndStructors(MTKI2C, IOService);
 
-#define MAPPLE_I2C_BUSES          8
+#define MAPPLE_I2C_BUSES          10
 #define IMP_CG_STA              0xe00   /* clk-mt6781.c imp_cg_regs: 1 = gated */
 #define IMP_CG_CLR              0xe04
 
@@ -200,6 +203,16 @@ MTKI2C::calcSpeed(uint32_t srcHz, uint32_t speedHz, uint32_t *step, uint32_t *sa
 bool
 MTKI2C::start(IOService *provider)
 {
+	/* A bus whose node names a boot-arg in "enable-boot-arg" (devonn's I2C5, mp_bat) is left untouched without it. */
+	const OSData *gate = OSDynamicCast(OSData, provider->getProperty("enable-boot-arg"));
+	if (gate != NULL && gate->getLength() > 1 && gate->getLength() < 32) {
+		char name[32] = {};
+		uint32_t on = 0;
+		memcpy(name, gate->getBytesNoCopy(), gate->getLength());
+		if (!PE_parse_boot_argn(name, &on, sizeof(on)) || on == 0) {
+			return false;
+		}
+	}
 	fWorkLoop = IOWorkLoop::workLoop();
 	if (fWorkLoop == NULL || !IOService::start(provider)) {
 		return false;
@@ -211,6 +224,14 @@ MTKI2C::start(IOService *provider)
 	}
 	fRegs = (vm_offset_t)fMap->getVirtualAddress();
 	fBusId = dtU32(provider, "bus-id", 0);
+	/* MT6855 uses the MT6983 v2 controller. Its address latch moved,
+	 * including for FIFO transfers. The old address offset does not NACK
+	 * the CPU write but leaves the controller addressing device zero. */
+	const OSData *compatible = OSDynamicCast(OSData, provider->getProperty("compatible"));
+	const char mt6983[] = "mediatek,mt6983-i2c";
+	fSlaveAddressReg = compatible && compatible->getLength() >= sizeof(mt6983) &&
+	    memcmp(compatible->getBytesNoCopy(), mt6983, sizeof(mt6983)) == 0 ?
+	    I2C_SLAVE_ADDR1 : I2C_SLAVE_ADDR;
 	if (fBusId >= MAPPLE_I2C_BUSES) {
 		IOLog("I2C: bad bus-id %u\n", fBusId);
 		return false;
@@ -260,6 +281,8 @@ MTKI2C::start(IOService *provider)
 	IOLog("I2C: %s (bus %u), source %u Hz, %u Hz: timing 0x%04x ltiming 0x%04x hw_timeout 0x%04x\n",
 	    provider->getName(), fBusId, fSrcHz, fSpeedHz, fTiming, fLTiming, fHWTimeout);
 	gMappleI2C[fBusId] = this;
+	if (fBusId == 6 && dtU32(provider, "devonn-backlight-address", 0) == 0x36)
+		gDevonnBacklightBus = this;
 	registerService();
 	MappleDTNub::publishChildren(this, provider);
 	return true;
@@ -300,6 +323,83 @@ mapple_gpio_get(uint32_t pin, int *high)
 	}
 	*high = level;
 	return 0;
+}
+
+/*
+ * mp_bl=1 (MappleFramebuffer.cpp, no DSI): iOS's level as the LED driver's own 11-bit brightness, which is how the
+ * stock kernel dims this panel (devonn-display.dtsi: mtk_leds "mediatek,i2c-leds", led_mode 6, max 2047, default
+ * 1810; aw99703,using-lsb / ktd,using-lsb). The register pairs are those the vendor init sequences leave out:
+ * AW99703 (ID 0x03) LSB 0x06 [2:0], MSB 0x07; KTD3136 (ID 0x18) LSB 0x04 [2:0], MSB 0x05. 0 = written, < 0 = not.
+ * Called only on the framebuffer work loop.
+ */
+extern "C" int mapple_devonn_backlight_level(uint32_t level);
+extern "C" int mapple_devonn_backlight_level(uint32_t level)
+{
+	static uint8_t lsb;     /* 0: not known yet */
+	static bool unsupported, said;
+	if (!gDevonnBacklightBus || unsupported) return -1;
+	const uint8_t addr = 0x36;
+	if (!lsb) {
+		uint8_t reg = 0, id = 0, cur[2] = {};
+		if (gDevonnBacklightBus->transfer(addr, &reg, 1, &id, 1) != kIOReturnSuccess) return -2;
+		if (id == 0x03) lsb = 0x06;
+		else if (id == 0x18) lsb = 0x04;
+		else { unsupported = true; IOLog("FB: backlight level: unknown LED driver %02x\n", id); return -1; }
+		reg = lsb;
+		if (gDevonnBacklightBus->transfer(addr, &reg, 1, cur, 2) == kIOReturnSuccess)
+			IOLog("FB: backlight level: LED driver %02x, LK left %u (%02x %02x)\n", id,
+			    ((uint32_t)cur[1] << 3) | (cur[0] & 7), cur[0], cur[1]);
+	}
+	if (level > 2047) level = 2047;
+	uint8_t lo[] = {lsb, static_cast<uint8_t>(level & 7)};
+	uint8_t hi[] = {static_cast<uint8_t>(lsb + 1), static_cast<uint8_t>(level >> 3)};
+	if (gDevonnBacklightBus->transfer(addr, lo, 2, nullptr, 0) != kIOReturnSuccess ||
+	    gDevonnBacklightBus->transfer(addr, hi, 2, nullptr, 0) != kIOReturnSuccess) return -2;
+	if (!said) {
+		said = true;
+		IOLog("FB: backlight level: first write %u through the LED driver (mp_bl=1)\n", level);
+	}
+	return 0;
+}
+
+/* Called only on the framebuffer work loop. LK has configured the LED
+ * current, ramp and brightness. Save and restore just the mode bits on
+ * sleep and wake. Both board variants use address 0x36 and mode register 2,
+ * with different device IDs and enable-bit layouts. */
+extern "C" void mapple_devonn_backlight_sleep(bool sleep);
+extern "C" void mapple_devonn_backlight_sleep(bool sleep)
+{
+	static bool sleeping, unsupported, savedValid, stateKnown = true;
+	static uint8_t saved, mask;
+	static uint64_t retry;
+	if (!gDevonnBacklightBus || unsupported || (stateKnown && sleep == sleeping) || mach_absolute_time() < retry) return;
+	clock_interval_to_deadline(250, kMillisecondScale, &retry);
+	const uint8_t addr = 0x36;
+	uint8_t reg = 0, value = 0;
+	if (!mask) {
+		if (gDevonnBacklightBus->transfer(addr, &reg, 1, &value, 1) != kIOReturnSuccess) return;
+		if (value == 0x03) mask = 3;       /* AW99703 work mode */
+		else if (value == 0x18) mask = 1;  /* KTD3136 BL_EN */
+		else { unsupported = true; IOLog("FB: unknown devonn LED driver %02x\n", value); return; }
+		IOLog("FB: devonn LED driver ID %02x\n", value);
+	}
+	reg = 2;
+	if (gDevonnBacklightBus->transfer(addr, &reg, 1, &value, 1) != kIOReturnSuccess) return;
+	if (sleep && !savedValid) {
+		saved = value & mask;
+		savedValid = true;
+	}
+	uint8_t command[] = {reg, static_cast<uint8_t>((value & ~mask) | (sleep ? 0 : saved))};
+	stateKnown = false;
+	if (gDevonnBacklightBus->transfer(addr, command, 2, nullptr, 0) != kIOReturnSuccess) return;
+	uint8_t readback = 0;
+	if (gDevonnBacklightBus->transfer(addr, &reg, 1, &readback, 1) != kIOReturnSuccess ||
+	    (readback & mask) != (command[1] & mask)) return;
+	sleeping = sleep;
+	stateKnown = true;
+	if (!sleep) savedValid = false;
+	retry = 0;
+	IOLog("FB: devonn backlight %s, mode %02x\n", sleep ? "asleep" : "restored", readback);
 }
 
 /* USB link "i2c"/"i2c8" commands (bsd/dev/usb_link.c): one transaction on a bus. */
@@ -398,7 +498,7 @@ MTKI2C::transferGated(uint8_t addr, const uint8_t *wbuf, uint32_t wlen, uint8_t 
 	wr16(I2C_TIMING, fTiming | TIMING_TIMEOUT_EN);
 	wr16(I2C_LTIMING, fLTiming);
 	wr16(I2C_HS, 0);
-	wr16(I2C_SLAVE_ADDR, (uint16_t)(addr << 1));
+	wr16(fSlaveAddressReg, (uint16_t)(addr << 1));
 	wr16(I2C_INTR_STAT, INTR_ALL);
 	wr16(I2C_FIFO_ADDR_CLR, 1);
 	wr16(I2C_INTR_MASK, INTR_ERRORS | INTR_TRANSAC_COMP);
@@ -441,4 +541,6 @@ MTKI2C::transferGated(uint8_t addr, const uint8_t *wbuf, uint32_t wlen, uint8_t 
 	}
 	return kIOReturnSuccess;
 }
+
+#include "MTKDevonnReceiver.inc"
 #endif /* MT6781 */

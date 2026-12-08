@@ -341,19 +341,21 @@ pub(super) fn select(
             // anisotropy. Elsewhere it is the plain sample, with no emulation in the module:
             // Metal's sample wherever the word states no anisotropy, the only words a function
             // compiled without the slot is bound with there.
-            // Under the identity domains no binder chooses the variant.
-            if reached && crate::lower::access::identity(cx.profile) {
-                return Err(crate::error::Unsupported::not_implemented(
-                    crate::error::Feature::IdentityDomains,
-                )
-                .into());
-            }
             if reached {
                 let slot = super::select::sampler_slot(cx.stage, n);
                 cx.facts
                     .insert(crate::pipeline::facts::RuntimeFact::AnisotropicSampler { slot });
                 if !cx.inputs.anisotropic_samplers.contains(&slot) {
                     return Ok(None);
+                }
+                // The plain variant serves an isotropic runtime sampler in the
+                // identity domains too. Its runtime refuses anisotropic states
+                // without the device feature; a binder requesting their shader
+                // emulation still receives the precise unsupported variant.
+                if crate::lower::access::identity(cx.profile) {
+                    return Err(crate::error::Unsupported::not_implemented(
+                        crate::error::Feature::IdentityDomains,
+                    ).into());
                 }
             }
             if let Some(s) = cx.families.sampler.slots.get_mut(&n) {

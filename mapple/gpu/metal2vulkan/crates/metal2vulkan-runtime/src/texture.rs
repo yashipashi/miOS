@@ -605,10 +605,10 @@ enum Under {
     Buffer { _buffer: Buffer },
     /// A surface plane's image in place ([`Device::new_exported_surface`]): the opaque
     /// handle's allocation it is bound in, or none for a dma-buf's plane on its own import; or
-    /// a Direct3D 11 texture's plane (`d3d11`, `Device::import_d3d11_surface`, on Windows).
+    /// an imported native image, with the family that owns it between submissions.
     Surface {
         _block: Option<Arc<Block>>,
-        d3d11: bool,
+        external_family: Option<u32>,
     },
 }
 
@@ -732,42 +732,65 @@ impl Zeroing {
     }
 }
 
+/// A native imported plane's ownership transfer, preserving its shared general layout.
+fn plane_handover(
+    image: vk::Image,
+    aspects: vk::ImageAspectFlags,
+    family: u32,
+    external: u32,
+    acquire: bool,
+) -> vk::ImageMemoryBarrier2<'static> {
+    let (all, access) = (
+        vk::PipelineStageFlags2::ALL_COMMANDS,
+        vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE,
+    );
+    let barrier = vk::ImageMemoryBarrier2::default()
+        .old_layout(vk::ImageLayout::GENERAL)
+        .new_layout(vk::ImageLayout::GENERAL)
+        .image(image)
+        .subresource_range(whole(aspects));
+    match acquire {
+        true => (barrier.src_queue_family_index(external))
+            .dst_queue_family_index(family)
+            .dst_stage_mask(all)
+            .dst_access_mask(access),
+        false => (barrier.src_queue_family_index(family))
+            .dst_queue_family_index(external)
+            .src_stage_mask(all)
+            .src_access_mask(vk::AccessFlags2::MEMORY_WRITE),
+    }
+}
+
 impl Image {
-    /// Adds the image to `planes` where it is a Direct3D 11 texture's plane
-    /// (`Device::import_d3d11_surface`, on Windows) not yet there: each submission that reaches
+    /// Adds an imported native image to `planes` where it is not yet there: each submission that reaches
     /// such an image hands it over at its start and its end ([`handed`](Self::handed)).
     pub(crate) fn keep_plane(self: &Arc<Image>, planes: &mut Vec<Arc<Image>>) {
-        let plane = matches!(self._under, Some(Under::Surface { d3d11: true, .. }));
+        let plane = self.external_family().is_some();
         if plane && !planes.iter().any(|kept| Arc::ptr_eq(kept, self)) {
             planes.push(Arc::clone(self));
         }
     }
 
-    /// A Direct3D 11 plane's hand-over between `VK_QUEUE_FAMILY_EXTERNAL` and the runtime's
+    /// The API that owns an imported image between submissions.
+    pub(crate) fn external_family(&self) -> Option<u32> {
+        match self._under {
+            Some(Under::Surface {
+                external_family, ..
+            }) => external_family,
+            _ => None,
+        }
+    }
+
+    /// A native plane's hand-over between its external family and the runtime's
     /// queue family `family`, the general layout kept
     /// (`VUID-VkImageMemoryBarrier-srcQueueFamilyIndex-12332`, `...-dstQueueFamilyIndex-12331`):
     /// its acquire (`acquire`), made visible to every later command, or its release, after every
     /// earlier command's writes.
     pub(crate) fn handed(&self, family: u32, acquire: bool) -> vk::ImageMemoryBarrier2<'static> {
-        let (all, access) = (
-            vk::PipelineStageFlags2::ALL_COMMANDS,
-            vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE,
-        );
-        let barrier = vk::ImageMemoryBarrier2::default()
-            .old_layout(vk::ImageLayout::GENERAL)
-            .new_layout(vk::ImageLayout::GENERAL)
-            .image(self.image)
-            .subresource_range(whole(self.aspects));
-        match acquire {
-            true => (barrier.src_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL))
-                .dst_queue_family_index(family)
-                .dst_stage_mask(all)
-                .dst_access_mask(access),
-            false => (barrier.src_queue_family_index(family))
-                .dst_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
-                .src_stage_mask(all)
-                .src_access_mask(vk::AccessFlags2::MEMORY_WRITE),
-        }
+        let external = self
+            .external_family()
+            .expect("only imported planes are handed over");
+        plane_handover(self.image, self.aspects, family, external, acquire)
     }
 
     /// The image's move from the layout it is made in to its home layout, where no upload has
@@ -1195,9 +1218,19 @@ impl Device {
         let info = image_info(descriptor, &shape, &plan, &mut list);
         let mut dedicated = vk::MemoryDedicatedRequirements::default();
         let mut needs = vk::MemoryRequirements2::default().push_next(&mut dedicated);
-        let query = vk::DeviceImageMemoryRequirements::default().create_info(&info);
-        // SAFETY: the device is live, and `plan` was checked against its image format query.
-        unsafe { (core.device).get_device_image_memory_requirements(&query, &mut needs) };
+        // SAFETY: the format query accepted this image. A temporary image used for
+        // the Vulkan 1.1 query is unbound and has no commands or views referencing it.
+        unsafe {
+            if core.fallbacks.no_maintenance4 {
+                let image = core.device.create_image(&info, None).map_err(Error::vulkan("vkCreateImage"))?;
+                let query = vk::ImageMemoryRequirementsInfo2::default().image(image);
+                core.device.get_image_memory_requirements2(&query, &mut needs);
+                core.device.destroy_image(image, None);
+            } else {
+                let query = vk::DeviceImageMemoryRequirements::default().create_info(&info);
+                core.device.get_device_image_memory_requirements(&query, &mut needs);
+            }
+        }
         let requirements = needs.memory_requirements;
         heap_fit(core, descriptor, &requirements, &dedicated)
     }
@@ -1761,7 +1794,7 @@ impl Device {
             // A linear image in place takes the attachment usage for its resolves where they stay
             // within reach.
             usage: match (laid_over, resolved) {
-                (true, true) => plan.usage | vk::ImageUsageFlags::COLOR_ATTACHMENT,
+                (true, true) => plan.usage | vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::INPUT_ATTACHMENT,
                 (true, false) => plan.usage,
                 (false, _) => plan.image_usage(),
             },
@@ -1868,6 +1901,9 @@ struct Plan {
     read: bool,
     /// Whether the texture has a storage view.
     storage: bool,
+    /// Its storage view's format. A compatible alias may carry Metal's bytes
+    /// through the translator's existing per-handle conversion.
+    storage_format: Option<vk::Format>,
     /// Whether a storage view of the plan's format reads without a format: the format's
     /// `VK_FORMAT_FEATURE_2_STORAGE_READ_WITHOUT_FORMAT_BIT`, the format query a translator's
     /// storage read by the formats' own bits takes, which a device without
@@ -1929,7 +1965,11 @@ impl Plan {
     /// it resolves (`resolves`).
     fn image_usage(&self) -> vk::ImageUsageFlags {
         match self.resolves {
-            true => self.usage | vk::ImageUsageFlags::COLOR_ATTACHMENT,
+            true => {
+                self.usage
+                    | vk::ImageUsageFlags::COLOR_ATTACHMENT
+                    | vk::ImageUsageFlags::INPUT_ATTACHMENT
+            }
             false => self.usage,
         }
     }
@@ -1945,7 +1985,7 @@ impl Plan {
             usage &= !vk::ImageUsageFlags::SAMPLED;
         }
         if self.linear_resolves {
-            usage |= vk::ImageUsageFlags::COLOR_ATTACHMENT;
+            usage |= vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::INPUT_ATTACHMENT;
         }
         usage
     }
@@ -2017,6 +2057,7 @@ impl Plan {
         }
         Plan {
             usage,
+            storage: self.storage && self.supported.contains(vk::ImageUsageFlags::STORAGE),
             extended: false,
             view_formats: self.view_formats.clone(),
             ..*self
@@ -2239,7 +2280,7 @@ fn check_over(
     let (mut extent, mut features) = held(plan);
     // A linear image the device makes plain but not extended is made plain, in place: its views
     // of another format have no storage element, and no copy is made for them.
-    if plan.extended && !(extent && features) {
+    if plan.extended && !plan.storage && !(extent && features) {
         let plain = plan.unextended();
         if held(&plain) == (true, true) {
             (extent, features) = (true, true);
@@ -2279,7 +2320,9 @@ fn memory_cause(own: Own) -> OverCause {
             ImportHandle::DmaBuf => OverCause::DmaBuf,
             ImportHandle::DmaBufs => OverCause::DmaBufs,
             // A Direct3D 11 texture's import is dedicated to its image.
-            ImportHandle::D3d11Texture => OverCause::Dedicated,
+            ImportHandle::D3d11Texture | ImportHandle::AndroidHardwareBuffer => {
+                OverCause::Dedicated
+            }
         },
         #[cfg(unix)]
         Own::Sparse { .. } | Own::Chunk => OverCause::DmaBufs,
@@ -2385,14 +2428,34 @@ fn linear_extent(
     let mut properties = vk::ImageFormatProperties2::default().push_next(&mut answer);
     // SAFETY: the physical device is the instance's, which is Vulkan 1.3, and the handle's
     // extensions are enabled (the import was made).
-    unsafe {
+    let queried = unsafe {
         (core.instance.vk()).get_physical_device_image_format_properties2(
             core.physical,
             &linear,
             &mut properties,
         )
+    };
+    // mapple: the PowerVR driver answers its external image query for Android hardware buffers alone; a
+    // dma-buf's linear image is made and bound as its plain linear query says (`pvr_floor::dma_buf_linear_images`).
+    if queried == Err(vk::Result::ERROR_FORMAT_NOT_SUPPORTED)
+        && handle == vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT
+        && crate::pvr_floor::dma_buf_linear_images()
+    {
+        let mut plain = vk::PhysicalDeviceImageFormatInfo2::default()
+            .format(plan.format)
+            .ty(shape.image_type)
+            .tiling(vk::ImageTiling::LINEAR)
+            .usage(plan.linear_usage())
+            .flags(plan.flags(shape));
+        let mut list = plan.format_list();
+        if !plan.view_formats.is_empty() {
+            plain = plain.push_next(&mut list);
+        }
+        return core
+            .image_format_properties(&plain)
+            .map(|properties| properties.max_extent);
     }
-    .ok()?;
+    queried.ok()?;
     let max = properties.image_format_properties.max_extent;
     let memory = answer.external_memory_properties;
     let features = memory.external_memory_features;
@@ -2629,11 +2692,23 @@ fn planned(
     let profile = core.translator.profile();
     let (view_formats, stored) = view_formats(profile, pf, usage, &plan);
     plan.view_formats = view_formats;
+    let alias_storage = plan.storage
+        && !plan.supported.contains(vk::ImageUsageFlags::STORAGE);
     plan.extended = extend
-        && stored
-        && !plan.storage
+        && (alias_storage || (stored && !plan.storage))
         && usage.contains(TextureUsage::SHADER_WRITE)
         && !multisampled(d.texture_type);
+    if alias_storage && !extend {
+        plan.storage = false;
+        plan.usage &= !vk::ImageUsageFlags::STORAGE;
+        plan.home = if plan.read {
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
+        } else if usage.contains(TextureUsage::RENDER_TARGET) {
+            vk::ImageLayout::ATTACHMENT_OPTIMAL
+        } else {
+            vk::ImageLayout::GENERAL
+        };
+    }
     if plan.extended {
         plan.usage |= vk::ImageUsageFlags::STORAGE;
     }
@@ -2809,6 +2884,11 @@ fn view_formats(
             stored |= stores(profile, &mapping);
         }
     }
+    if let Some(format) = plan.storage_format {
+        if format != plan.format && !list.contains(&format) {
+            list.push(format);
+        }
+    }
     if list.len() == 1 {
         list.clear();
     }
@@ -2875,11 +2955,17 @@ fn form(core: &Core, d: &TextureDescriptor, usage: TextureUsage) -> Result<Plan,
     let read = usage.contains(TextureUsage::SHADER_READ);
     // A multisampled texture has no storage view on any device, whatever its usage: Metal's
     // shaders only read one (`multisampled`).
-    let storage = usage.contains(TextureUsage::SHADER_WRITE)
+    let storage_format: Option<vk::Format> = if usage.contains(TextureUsage::SHADER_WRITE)
         && !multisampled(d.texture_type)
-        && stores(profile, &mapping);
-    let storage_reads =
-        profile.supports_format(mapping.format, FormatUsage::StorageImageReadWithoutFormat);
+    {
+        formats::identity_storage_format(pf, profile).map(Into::into)
+    } else {
+        None
+    };
+    let storage = storage_format.is_some();
+    let storage_reads = storage_format.is_some_and(|format| {
+        profile.supports_format(format.into(), FormatUsage::StorageImageReadWithoutFormat)
+    });
     let render = usage.contains(TextureUsage::RENDER_TARGET);
     let supports = |use_| profile.supports_format(mapping.format, use_);
     let mut supported = vk::ImageUsageFlags::empty();
@@ -2917,6 +3003,12 @@ fn form(core: &Core, d: &TextureDescriptor, usage: TextureUsage) -> Result<Plan,
             false => vk::ImageUsageFlags::COLOR_ATTACHMENT,
         };
     }
+    if image_usage.contains(vk::ImageUsageFlags::COLOR_ATTACHMENT) {
+        image_usage |= vk::ImageUsageFlags::INPUT_ATTACHMENT;
+    }
+    if supported.contains(vk::ImageUsageFlags::COLOR_ATTACHMENT) {
+        supported |= vk::ImageUsageFlags::INPUT_ATTACHMENT;
+    }
     let home = match (storage, read, render) {
         (true, _, _) => vk::ImageLayout::GENERAL,
         (false, true, _) => vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
@@ -2950,6 +3042,7 @@ fn form(core: &Core, d: &TextureDescriptor, usage: TextureUsage) -> Result<Plan,
         sampled,
         read,
         storage,
+        storage_format,
         storage_reads,
         home,
         extended: false,
@@ -3466,18 +3559,17 @@ impl Made {
         usage: vk::ImageUsageFlags,
     ) -> Result<(Option<vk::ImageView>, Option<vk::ImageView>), Error> {
         let own = plan.own_views(usage);
-        let mut view = |view_type, components, aspect| {
-            let format = plan.format;
+        let mut view = |view_type, components, aspect, format, usage| {
             // SAFETY: the caller's contract.
             let range = whole(aspect);
             let view =
-                unsafe { image_view(core, image, view_type, format, components, range, own) }?;
+                unsafe { image_view(core, image, view_type, format, components, range, usage) }?;
             self.views.push(view);
             Ok::<_, Error>(view)
         };
         let sampled = match plan.sampled {
             Some((components, aspect)) if usage.contains(vk::ImageUsageFlags::SAMPLED) => {
-                Some(view(shape.view_type, components, aspect)?)
+                Some(view(shape.view_type, components, aspect, plan.format, own)?)
             }
             _ => None,
         };
@@ -3486,6 +3578,8 @@ impl Made {
                 storage_view_type(shape.view_type),
                 vk::ComponentMapping::default(),
                 vk::ImageAspectFlags::COLOR,
+                plan.storage_format.unwrap_or(plan.format),
+                Some(vk::ImageUsageFlags::STORAGE),
             )?),
             false => None,
         };
@@ -3988,7 +4082,11 @@ impl TextureInner {
         let view_type = storage_view_type(shape.view_type);
         let [level, layer] = self.base();
         let image = self.imaged().image;
-        let usage = (self.views_usage).map(|usage| usage & vk::ImageUsageFlags::STORAGE);
+        let usage = Some(vk::ImageUsageFlags::STORAGE);
+        let storage_format = formats::identity_storage_format(
+            self.descriptor.pixel_format,
+            self.core.translator.profile(),
+        ).map(vk::Format::from).unwrap_or(self.format);
         let mut views = Vec::with_capacity(levels as usize);
         for at in level..level + levels {
             let range = vk::ImageSubresourceRange {
@@ -4006,7 +4104,7 @@ impl TextureInner {
                     &self.core,
                     image,
                     view_type,
-                    self.format,
+                    storage_format,
                     components,
                     range,
                     usage,
@@ -4333,8 +4431,16 @@ impl Texture {
                 true => storage_view_type(shape.view_type),
                 false => shape.view_type,
             };
-            let format = plan.format;
-            let usage = views_usage.map(|usage| usage & role);
+            let format = if role == vk::ImageUsageFlags::STORAGE {
+                plan.storage_format.unwrap_or(plan.format)
+            } else {
+                plan.format
+            };
+            let usage = if role == vk::ImageUsageFlags::STORAGE {
+                Some(vk::ImageUsageFlags::STORAGE)
+            } else {
+                views_usage.map(|usage| usage & role)
+            };
             // SAFETY: the image is bound, lists the view's format, has the view's usage, and holds
             // the range: the texture's levels and layers hold the view's.
             unsafe {
@@ -5495,7 +5601,13 @@ pub(crate) trait TextureObject {
             (Some(_), _) | (None, Body::Texels(_)) => TextureBacking::Buffer,
             (None, Body::Image(image)) => match (&image._under, image.backing) {
                 (Some(Under::Buffer { .. }), _) => TextureBacking::Buffer,
-                (Some(Under::Surface { d3d11: true, .. }), _) => TextureBacking::D3d11,
+                (
+                    Some(Under::Surface {
+                        external_family: Some(vk::QUEUE_FAMILY_EXTERNAL),
+                        ..
+                    }),
+                    _,
+                ) => TextureBacking::D3d11,
                 (Some(Under::Surface { .. }), _) => TextureBacking::SurfacePlane,
                 (_, Backing::Drawable) => TextureBacking::Drawable,
                 _ => TextureBacking::Texture,
@@ -5676,7 +5788,7 @@ pub(crate) trait TextureObject {
             bytes: u64::from(d.width) * u64::from(d.height) * u64::from(unit.bytes),
             shared: named.buffer.is_shared(),
             imported: device_copy.is_none() && block.memory.imported(),
-            exported: device_copy.is_none() && block.memory.exported(),
+            exported: device_copy.is_none() && block.memory.announces_writes(),
             kind: OverCopyKind {
                 cause,
                 pixel_format: d.pixel_format,
@@ -6199,10 +6311,9 @@ pub(crate) struct SurfaceImage {
     pub(crate) format: vk::Format,
     pub(crate) view_formats: Vec<vk::Format>,
     pub(crate) block: Option<Arc<Block>>,
-    /// A Direct3D 11 texture's (`Device::import_d3d11_surface`, on Windows): its image is in the
-    /// general layout from its first use, with no move from undefined, which Vulkan takes as
-    /// general after Direct3D 11's access (section 12.5.2).
-    pub(crate) d3d11: bool,
+    /// The family that owns an imported native image between submissions. Such an image's
+    /// payload is already general after external access; no move from undefined is recorded.
+    pub(crate) external_family: Option<u32>,
     /// The image is `LINEAR` and its format renders only through
     /// `VK_FORMAT_FEATURE_2_LINEAR_COLOR_ATTACHMENT_BIT_NV` (`crate::surface::Query::plane`):
     /// the image is marked ([`Image`]'s `linear_attachment`).
@@ -6306,7 +6417,7 @@ impl Device {
         };
         core.counters.rise(Gauge::Textures);
         let home = vk::ImageLayout::GENERAL;
-        let general = made.d3d11;
+        let general = made.external_family.is_some();
         // A view of the image's format as the texture's takes the image's usage that its own
         // format's features hold, as a texture view of another format does.
         let views_usage = (made.format != plan.format).then_some(made.usage & plan.supported);
@@ -6355,7 +6466,7 @@ impl Device {
             drawable: None,
             _under: Some(Under::Surface {
                 _block: made.block,
-                d3d11: general,
+                external_family: made.external_family,
             }),
         });
         let shadow = ShadowView::of(&image, &plan, index, shape.view_type, whole);
@@ -6428,6 +6539,54 @@ impl Texture {
     pub(crate) fn keep_plane(&self, planes: &mut Vec<Arc<Image>>) {
         if let Some(image) = self.inner.image_of() {
             image.keep_plane(planes);
+        }
+    }
+}
+
+#[cfg(test)]
+mod native_plane_barrier_tests {
+    use super::*;
+
+    #[test]
+    fn imports_acquire_and_release_their_actual_external_family_without_discard() {
+        use ash::vk::Handle;
+        let image = vk::Image::from_raw(41);
+        for external in [vk::QUEUE_FAMILY_EXTERNAL, vk::QUEUE_FAMILY_FOREIGN_EXT] {
+            let acquire = plane_handover(image, vk::ImageAspectFlags::COLOR, 3, external, true);
+            let release = plane_handover(image, vk::ImageAspectFlags::COLOR, 3, external, false);
+            for barrier in [&acquire, &release] {
+                assert_eq!(barrier.image, image);
+                assert_eq!(
+                    barrier.old_layout.as_raw(),
+                    vk::ImageLayout::GENERAL.as_raw()
+                );
+                assert_eq!(
+                    barrier.new_layout.as_raw(),
+                    vk::ImageLayout::GENERAL.as_raw()
+                );
+                assert_eq!(
+                    barrier.subresource_range.aspect_mask.as_raw(),
+                    vk::ImageAspectFlags::COLOR.as_raw()
+                );
+            }
+            assert_eq!(acquire.src_queue_family_index, external);
+            assert_eq!(acquire.dst_queue_family_index, 3);
+            assert_eq!(release.src_queue_family_index, 3);
+            assert_eq!(release.dst_queue_family_index, external);
+            assert!(acquire
+                .dst_access_mask
+                .contains(vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE));
+            assert!(release
+                .src_access_mask
+                .contains(vk::AccessFlags2::MEMORY_WRITE));
+            assert_eq!(
+                acquire.dst_stage_mask.as_raw(),
+                vk::PipelineStageFlags2::ALL_COMMANDS.as_raw()
+            );
+            assert_eq!(
+                release.src_stage_mask.as_raw(),
+                vk::PipelineStageFlags2::ALL_COMMANDS.as_raw()
+            );
         }
     }
 }

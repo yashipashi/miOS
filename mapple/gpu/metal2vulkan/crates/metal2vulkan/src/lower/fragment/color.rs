@@ -6,9 +6,8 @@
 //! `OpImageRead` at offset `(0, 0)`, the calling fragment's own texel, taken to the parameter's
 //! lanes and brought to its lowered representation like a stage input: the image's sampled type is
 //! `float` for float colors (a `half` is rounded to its format) and `uint` for integer colors
-//! (masked to the AIR width). Integer colors of a signed format read the same bits through a `uint`
-//! image; like the `uint` color outputs, link must check the attachment format's class against the
-//! declared one.
+//! (masked to the AIR width). Integer colors of a signed format read a signed input image and bitcast its bits
+//! to the AIR integer form; link checks the attachment format's class against the declared one.
 //!
 //! **Ordering**: Metal orders a fetch after every earlier fragment of the pixel, of the draw and
 //! of earlier draws. Vulkan orders an earlier draw's color write before
@@ -68,15 +67,13 @@ use crate::lower::arith::legal::{form_on, refuse_int64_interface};
 use crate::lower::arith::{extended_range, narrow, ops, Form, Held};
 use crate::lower::emit::EmitCx;
 use crate::lower::select::SelectCx;
-use crate::lower::stage_io;
 use crate::lower::texture::{ImageDecl, TexelClass};
 use crate::metal::format::ExtendedRange;
 use crate::pipeline::artifact::PrecisionNote;
 use crate::pipeline::facts::RuntimeFact;
 use crate::pipeline::lower_inputs::StorageImageClass;
 use crate::pipeline::sym::{
-    ImageAccess, ImageDim, ImageHandleClass, PushField, ResourceKind, ResourceSlot, SampledType,
-    Stage, StorageFormatClass,
+    ImageHandleClass, PushField, ResourceKind, ResourceSlot, SampledType, Stage,
 };
 use crate::spirv::builder::{FunctionBuilder, ModuleBuilder};
 use crate::spirv::error::BResult;
@@ -104,6 +101,8 @@ pub struct ColorInput {
     /// The attachment's image holds Metal's alpha in red (`LoweringInputs::alpha_in_red_colors`,
     /// `A8Unorm` in `R8_UNORM`): a read, `(r, 0, 0, 1)` from the image, is Metal's `(0, 0, 0, r)`.
     pub alpha_red: bool,
+    /// A signed-integer attachment is read through its signed native image, then bitcast.
+    pub signed: bool,
 }
 
 /// The form of a color value of AIR type `ty`, read or written: a scalar or 2 to 4 lanes of
@@ -174,19 +173,13 @@ pub(super) fn select_param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<Co
         form,
         extended: extended.map(|e| e.form),
         alpha_red: cx.inputs.alpha_in_red_colors.contains(&color),
+        signed: !form.is_float()
+            && extended.is_none()
+            && cx.inputs.signed_color_attachments.contains(&color),
     };
     // The read is ordered between draws alone, by the consumer's barriers: overlapping fragments
     // of one draw are not.
     cx.precision.insert(PrecisionNote::UnorderedFetchWithinDraw);
-    // Under the identity domains no descriptor holds the attachment: the function reads it through
-    // the sampled-texture array's element the consumer pushes for it (`PushField::FetchedColor`),
-    // a view of the attachment's own texels, so an extended-range attachment's view holds no raw
-    // codes to decode there.
-    let textured = crate::lower::access::identity(cx.profile);
-    if textured && extended.is_some() {
-        let refused = Unsupported::not_implemented(Feature::Format);
-        return Err(refused.at_attachment(Attachment::Color(color)).into());
-    }
     // The input attachment of an image holding Metal's channels rotated (`ARGB8Unorm` in
     // `R8G8B8A8_UNORM`) reads them in the image's order: a color input of one is not modelled.
     // One holding Metal's alpha in red is read as Metal's alpha (`ColorInput::alpha_red`).
@@ -204,19 +197,7 @@ pub(super) fn select_param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<Co
         return Err(not_lowered());
     }
     if !known.iter().any(|c| c.color == color) {
-        match textured {
-            true => {
-                let class = texture_class(cx, color, form);
-                cx.families.fragment.texture_fetches.insert(color, class);
-                let texels = class.sampled_type;
-                cx.push.insert(PushField::FetchedColor { color, texels });
-                cx.families.fragment.fetch_coord = Some(stage_io::frag_coord(cx));
-            }
-            false => {
-                cx.descriptors.input_attachments =
-                    cx.descriptors.input_attachments.saturating_add(1);
-            }
-        }
+        cx.descriptors.input_attachments = cx.descriptors.input_attachments.saturating_add(1);
         cx.facts.insert(RuntimeFact::FramebufferFetch { color });
     }
     // An extended-range attachment's input reads its raw texels, decoded to the tile value, a
@@ -262,32 +243,6 @@ pub(super) fn select_param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<Co
     Ok(input)
 }
 
-/// The set-1 class of the element a color input of `form` reads attachment `color` through under
-/// the identity domains (`PushField::FetchedColor`): a sampled 2D image, multisampled in a
-/// multisampled pipeline, of `float` texels for a float read and of the attachment's own integer
-/// class for an integer one (`int` for a signed-integer attachment,
-/// `LoweringInputs::signed_color_attachments`), which the element's view of the attachment's format
-/// takes (`VUID-vkCmdDraw-format-07753`).
-fn texture_class(cx: &SelectCx<'_>, color: u32, form: Form) -> ImageHandleClass {
-    let sampled_type = match (
-        form.is_float(),
-        cx.inputs.signed_color_attachments.contains(&color),
-    ) {
-        (true, _) => SampledType::Float,
-        (false, true) => SampledType::Sint,
-        (false, false) => SampledType::Uint,
-    };
-    ImageHandleClass {
-        dim: ImageDim::D2,
-        arrayed: false,
-        multisampled: cx.inputs.multisampled,
-        sampled_type,
-        depth_compare: false,
-        access: ImageAccess::Sampled,
-        format: StorageFormatClass::NotStorage,
-    }
-}
-
 /// The image declaration of a fetched color's element of `class` ([`texture_class`]).
 pub(crate) fn texture_decl(class: ImageHandleClass) -> ImageDecl {
     ImageDecl {
@@ -329,7 +284,10 @@ pub(super) fn declare(
         }
         // An extended-range attachment's image holds the raw format's `uint` texels.
         let float = c.form.is_float() && c.extended.is_none();
-        out.insert(c.color, input_attachment(mb, c.color, float, multisampled)?);
+        out.insert(
+            c.color,
+            input_attachment(mb, c.color, float, c.signed, multisampled)?,
+        );
     }
     Ok(out)
 }
@@ -340,14 +298,12 @@ fn input_attachment(
     mb: &mut ModuleBuilder,
     color: u32,
     float: bool,
+    signed: bool,
     multisampled: bool,
 ) -> BResult<GlobalId> {
     let sampled_type = match float {
         true => mb.ty(SType::Float { width: 32 })?,
-        false => mb.ty(SType::Int {
-            width: 32,
-            signed: false,
-        })?,
+        false => mb.ty(SType::Int { width: 32, signed })?,
     };
     let ty = mb.ty(SType::Image(ImageType {
         sampled_type,
@@ -440,7 +396,24 @@ pub(super) fn input_texel(
     let origin = fb.module().constant(Constant::Null { ty: ivec2 })?;
     let origin = fb.module().const_value(origin)?;
     let ops = super::fetch::operands(cx, fb)?;
-    fb.read(img, origin, &ops, TexelMemory::PRIVATE)
+    let texel = fb.read(img, origin, &ops, TexelMemory::PRIVATE)?;
+    if cx
+        .plan
+        .families
+        .fragment
+        .colors
+        .iter()
+        .any(|c| c.color == color && c.signed)
+    {
+        let u32_ = fb.module().ty(SType::Int {
+            width: 32,
+            signed: false,
+        })?;
+        let uvec4 = fb.module().ty(SType::Vector { elem: u32_, len: 4 })?;
+        fb.convert(ConvOp::Bitcast, texel, uvec4)
+    } else {
+        Ok(texel)
+    }
 }
 
 /// The texel of color `color` read through the sampled-texture array's element the consumer pushes

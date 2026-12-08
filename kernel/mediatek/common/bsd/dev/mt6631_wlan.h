@@ -43,8 +43,12 @@ struct vwl_status {
 	uint8_t  bssid[6], mac[6];
 	uint8_t  rsn;                   /* the current BSS uses WPA2-PSK */
 	int8_t   rssi;
-	uint16_t rate;                  /* Mbit/s */
+	uint16_t rate;                  /* Mbit/s (the last acknowledged TX status, or the fixed rate) */
 	uint32_t txFrames, rxFrames, txDrops;
+	uint8_t  mcs;                   /* HT MCS of that rate, 0xff: legacy / unknown */
+	uint8_t  ht;                    /* joined with HT */
+	uint8_t  ps;                    /* power save profile sent (0 CAM) */
+	char     cc[3];                 /* country (NVRAM) */
 };
 
 /* mt6631_wifi.c (station) */

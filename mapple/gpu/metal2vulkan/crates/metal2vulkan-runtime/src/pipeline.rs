@@ -1690,6 +1690,8 @@ pub(crate) fn interface(
             // What the translator checks against the descriptor when it compiles, and nothing on
             // the device reads.
             RuntimeFact::CallStackDepth { .. } | RuntimeFact::OpenClMode => {}
+            // Runtime states enforce the plain anisotropy variant at creation.
+            RuntimeFact::AnisotropicSampler { .. } => {}
             // `RuntimeFact` is non-exhaustive: a fact this match does not name is one the encoder
             // does not supply, and the refusal names it.
             fact => {

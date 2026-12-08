@@ -325,7 +325,39 @@ mapple_sandbox_container_path(struct proc *p, user_addr_t arg)
 	kauth_cred_t cred = kauth_cred_proc_ref(t);
 	uid_t uid = kauth_cred_getuid(cred);
 	kauth_cred_unref(&cred);
-	const char *home = uid == 501 ? "/private/var/mobile" : "/private/var/root";
+	/* The account's home from the iOS 16.7 /etc/passwd: CommCenter (_wireless) keeps its
+	 * databases in /var/wireless; root's home is not readable for it (EACCES -> sqlite
+	 * "disk I/O error" on CellularUsage.db). */
+	static const struct { uid_t uid; const char *home; } homes[] = {
+	{ 0, "/private/var/root" },
+	{ 501, "/private/var/mobile" },
+	{ 1, "/private/var/root" },
+	{ 24, "/private/var/networkd" },
+	{ 25, "/private/var/wireless" },
+	{ 33, "/private/var/installd" },
+	{ 213, "/private/var/db/lockdown" },
+	{ 245, "/private/var/db/astris" },
+	{ 249, "/private/var/db/ondemand" },
+	{ 254, "/private/var/db/findmydevice" },
+	{ 257, "/private/var/db/datadetectors" },
+	{ 263, "/private/var/db/analyticsd" },
+	{ 266, "/private/var/db/timed" },
+	{ 267, "/private/var/db/gpsd" },
+	{ 271, "/private/var/db/diskimagesiod" },
+	{ 272, "/private/var/db/diagnostics" },
+	{ 277, "/private/var/db/rmd" },
+	{ 278, "/private/var/db/accessoryupdater" },
+	{ 279, "/private/var/db/knowledgegraphd" },
+	{ 280, "/private/var/db/coreml" },
+	{ 283, "/private/var/db/mmaintenanced" },
+	{ 284, "/private/var/db/darwindaemon" },
+	};
+	const char *home = "/private/var/root";
+	for (size_t i = 0; i < sizeof(homes) / sizeof(homes[0]); i++) {
+		if (homes[i].uid == uid) {
+			home = homes[i].home;
+		}
+	}
 	if (t != p) {
 		proc_rele(t);
 	}
@@ -407,6 +439,29 @@ mapple_sandbox_syscall(struct proc *p, int call, user_addr_t arg)
 		return ext ? mapple_sandbox_issue(arg) : ENOENT;
 	case 6:         /* extension consume */
 		return ext ? mapple_sandbox_consume(arg) : ENOENT;
+	case 2: {       /* sandbox_check: {u64 *result, pid, operation, ...}; result != 0 means denied/sandboxed */
+		/* BlastDoor services abort ("BlastDoor cannot run unsandboxed.") unless
+		 * sandbox_check(pid, NULL, 0) says they are sandboxed: answer yes for them
+		 * only. Every other check keeps the permissive answer (0). */
+		uint64_t a[3];
+		if (copyin(arg, a, sizeof(a)) || a[0] == 0 || a[2] != 0) {
+			return 0;
+		}
+		proc_t t = a[1] == 0 || (int)a[1] == proc_pid(p) ? p : proc_find((int)a[1]);
+		if (t == NULL) {
+			return 0;
+		}
+		char tname[64];
+		proc_name(proc_pid(t), tname, sizeof(tname));
+		if (t != p) {
+			proc_rele(t);
+		}
+		if (strnstr(tname, "BlastDoo", sizeof(tname)) == NULL) {
+			return 0;
+		}
+		uint64_t yes = 1;
+		return copyout(&yes, (user_addr_t)a[0], sizeof(yes));
+	}
 	case 0x43:      /* container expected */
 		return ENOENT;
 	default:

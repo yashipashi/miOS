@@ -927,6 +927,19 @@ kernel's write through the buffer is ordered before the next kernel's read throu
 the global memory barrier rt records between them. `Surface::buffer`'s doc comment quotes the
 sections.
 
+`Device::import_android_hardware_buffer` borrows a native Android hardware buffer and
+imports one concrete-format, single-plane 2D texture as an optimal image, without a pixel copy.
+The caller supplies matching dimensions, format and usage and orders external access against
+runtime completion. Vulkan retains the buffer for the dedicated allocation's lifetime. Each
+submission acquires the image from the foreign queue family and releases it afterward, in the
+general layout; `Metrics::android_buffer_submissions` counts those groups. The extension, foreign
+ownership and exact native image query must be available; otherwise the call returns a typed
+`Limit::NoImport`. External-format YCbCr images are outside this call. The concrete image uses
+ordinary Vulkan format/image queries; the AHardwareBuffer external-format feature mask does
+not constrain it. Reimporting the same payload does not merge hazard identities: import once
+and share the texture and its views.
+
+
 On Windows, `Device::import_d3d11_surface(&[D3d11Plane])` takes a picture's planes the other API
 made as Direct3D 11 textures, each by its NT handle (`IDXGIResource1::CreateSharedHandle`), its
 own format and the texture rt makes over it, and returns a `Surface` whose planes rt's shaders
@@ -1623,7 +1636,10 @@ made, with no lock, and never rewritten for layouts.
   counts in `Metrics::over_copies_unkept_kind`. When is decided by the buffer's storage:
   - Over a Shared buffer (or a Managed one without a device copy), once a submission: the upload
     that leads it copies the bytes into every such texture a segment of it uses before any command
-    of the segment wrote the buffer, between one pair of barriers. Inside a segment a command that
+    of the segment wrote the buffer, between one pair of barriers. A whole-image `Clear` or
+    `DontCare` load at the image's first use needs no incoming copy. A previous read
+    keeps its leading copy; a smaller pass keeps its outside texels. Overlapping
+    aliases still flush before the discard. Inside a segment a command that
     uses the texture after a command wrote the buffer copies them in again first; a segment that
     leans on the leading copy for a buffer an earlier segment of the held group wrote leads a new
     group. A command that wrote the texture leaves it to go back to the buffer before the next
@@ -2774,6 +2790,10 @@ while the driver's exit handler waited on a lock, with every runtime thread alre
   reads where shaders write it, and of a texture without named bytes, which has none the host
   reads apart from its image, it records nothing. Metal's validation stops it on a resource
   that is not Managed; the runtime keeps no storage mode for those and does not refuse it.
+The runtime reads format feature bits from `VkFormatProperties3` where the physical device
+exposes it, and from `VkFormatProperties2::formatProperties` otherwise. This includes the
+blit and linear-filter bits used by mipmap generation and linear surface imports.
+
 - `generate_mipmaps` is `generateMipmapsForTexture:`: each level below the texture's first made
   from the level above it, over each slice, by one `vkCmdBlitImage` a level with the linear
   filter, the device's filter under the static note `PrecisionNote::DeviceFilteredMipmaps`
@@ -4094,9 +4114,14 @@ cache is answered compile-required on both.
 
 - `CommandBuffer::render_command_encoder(&RenderPassDescriptor)` is
   `renderCommandEncoderWithDescriptor:`. While it is open it holds the command buffer's recording,
-  as a compute encoder does. It begins one dynamic rendering (`vkCmdBeginRendering`, in the floor)
-  into the pass's attachments, and `end_encoding` ends it (`vkCmdEndRendering`): one Vulkan
-  rendering a Metal render encoder, with no render pass object or framebuffer.
+  as a compute encoder does. It begins a single-subpass render pass into the attachments;
+  each color is also an input attachment. A fragment's `[[color(n)]]` reads its own attachment
+  directly, with a framebuffer-local barrier before each fetching draw. This path does not require
+  the attachment feedback loop extension or a sampled-texture copy. Its ordering within one draw
+  still carries `UnorderedFetchWithinDraw`. Render pass and framebuffer caches hold at most 128
+  entries each; recorded command buffers retain their instances until completion, independently
+  of cache eviction. Input descriptor pools belong to their command buffer and are freed on
+  completion or abandonment.
 - `RenderPassDescriptor` is `MTLRenderPassDescriptor`: eight color attachments
   (`MAX_COLOR_ATTACHMENTS`), a depth and a stencil attachment, `renderTargetWidth`,
   `renderTargetHeight`, `defaultRasterSampleCount` and `renderTargetArrayLength`. Each attachment is one level of its texture
@@ -4115,7 +4140,7 @@ cache is answered compile-required on both.
   2D array view of more), made at the first pass that renders into it and freed with the texture
   (`Gauges::attachment_views`).
 - A pass with no attachment is `renderTargetWidth` by `renderTargetHeight` pixels at
-  `defaultRasterSampleCount` samples: one dynamic rendering of no attachment, whose draws'
+  `defaultRasterSampleCount` samples: one render pass of no attachment, whose draws'
   pipeline states have that `rasterSampleCount` and no attachment format, and write their answers
   to memory. Vulkan takes the samples from the pipeline (`framebufferNoAttachmentsSampleCounts`
   the translator's query for its state). A side of 0 or a count of 0, Metal's default, is
@@ -5118,6 +5143,7 @@ Presenting runs on the runtime's own device; nothing is exported or imported.
 | `VK_EXT_attachment_feedback_loop_layout` | device, with the feedback loop | a draw's read of an attachment of its own pass through a texture, in the feedback layout, with the colour flag every render pipeline takes (below) |
 | `VK_KHR_vertex_attribute_divisor` | device, where listed | a vertex layout stepped per instance at a rate above 1, through the step-rate feature below |
 | `VK_EXT_vertex_attribute_divisor` | device, where listed | the same, on a device that lists only this extension, which the KHR was promoted from with the same feature and pipeline structures |
+| `VK_ANDROID_external_memory_android_hardware_buffer` | device, where listed | importing a concrete native image (`Device::import_android_hardware_buffer`), with foreign queue ownership below |
 | `VK_EXT_external_memory_host` | device, where listed | importing host memory by its address (`Device::import_host_memory`) |
 | `VK_KHR_external_memory_fd` | device, where listed | importing a dma-buf by its fd, with the extension below, and exporting a block as an opaque fd or, with it, a dma-buf (`Device::new_exported_block`) |
 | `VK_EXT_external_memory_dma_buf` | device, where listed | importing a dma-buf (`Device::import_dma_buf`) or several behind one buffer (`Device::import_dma_bufs`), and exporting a block as one |

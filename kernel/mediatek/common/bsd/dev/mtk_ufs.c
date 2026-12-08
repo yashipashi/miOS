@@ -67,8 +67,33 @@ extern void usblink_probe(void);
 #define REG_UTRLCLR     0x5c
 #define REG_UTRLRSR     0x60
 
+#define REG_AHIT        0x18                    /* auto-hibernate idle timer */
+#define REG_UICCMD      0x90
+#define REG_UCMDARG1    0x94
+#define REG_UCMDARG2    0x98
+#define REG_UCMDARG3    0x9c
+
 #define HCS_DP          (1u << 0)
 #define HCS_UTRLRDY     (1u << 1)
+#define HCS_UCRDY       (1u << 3)
+#define IS_UPMS         (1u << 4)
+#define IS_UHXS         (1u << 5)
+#define IS_UHES         (1u << 6)
+#define IS_UCCS         (1u << 10)
+#define UIC_HIBER_EXIT  0x18
+
+/* MediaTek vendor registers and link states (the phone's own kernel: drivers/scsi/ufs/ufs-mediatek.[ch]) */
+#define REG_MTK_XOUFS_CTRL  0x140
+#define REG_MTK_REFCLK_CTRL 0x144
+#define REG_MTK_HW_VER      0x2240
+#define REG_MTK_DEBUG_SEL   0x22c0
+#define REG_MTK_PROBE       0x22c8
+#define REG_MTK_DEBUG_SEL_B0 0x22d0
+#define REFCLK_REQUEST      (1u << 0)
+#define REFCLK_ACK          (1u << 1)
+#define VS_LINK_HIBERN8     3
+#define MTK_SIP_UFS_CONTROL 0xc2000276u         /* MTK_SIP_SMC_CMD(0x276) */
+#define UFS_MTK_SIP_REF_CLK_NOTIFICATION (1u << 3)
 #define CAP_64AS        (1u << 24)              /* 64-bit DMA addressing */
 
 #define UFS_BLOCK       4096u
@@ -118,6 +143,16 @@ static struct {
 
 static LCK_GRP_DECLARE(mtk_ufs_grp, "mtk_ufs");
 static LCK_MTX_DECLARE(mtk_ufs_lock, &mtk_ufs_grp);
+
+/*
+ * Boot-arg mp_ufsstat=1: every 15 s with I/O, a line of the strategy's statistics since the last one: requests,
+ * KiB, mean and worst time per request from strategy entry to biodone, and the part of it spent waiting for
+ * mtk_ufs_lock. (devonn, 24 Nov 2026: about 50 page-ins a second while 50 processes sat in uninterruptible waits.)
+ */
+static uint32_t ufs_stat_on;
+static struct {
+	uint64_t reqs, bytes, ns, lock_ns, max_ns, last;
+} ufs_st;
 
 static inline uint32_t
 ufs_rd(uint32_t off)
@@ -408,23 +443,30 @@ int mtk_ufs_read_part(const char *name, uint64_t off, void *buf, uint32_t len, u
 int
 mtk_ufs_read_part(const char *name, uint64_t off, void *buf, uint32_t len, uint64_t *sizep)
 {
-	static char cached[37];
-	static uint64_t cfirst, cblocks;
-	int error = 0;
+	/* a few partitions' bounds kept (the modem's file server alternates between nvdata, protect1/2 and nvcfg) */
+	static struct {
+		char name[37];
+		uint64_t first, blocks;
+	} cache[8];
+	static unsigned next;
+	int error = 0, i;
 
 	if (!su.ready) {
 		return ENXIO;
 	}
 	lck_mtx_lock(&mtk_ufs_lock);
-	if (strcmp(cached, name) != 0) {
-		cached[0] = 0;
-		error = ufs_lookup_partition(name, &cfirst, &cblocks);
+	for (i = 0; i < 8 && strcmp(cache[i].name, name) != 0; i++) {
+	}
+	if (i == 8) {
+		i = next++ % 8;
+		cache[i].name[0] = 0;
+		error = ufs_lookup_partition(name, &cache[i].first, &cache[i].blocks);
 		if (!error) {
-			strlcpy(cached, name, sizeof(cached));
+			strlcpy(cache[i].name, name, sizeof(cache[i].name));
 		}
 	}
 	if (!error) {
-		error = ufs_read_range(cfirst, cblocks, off, buf, len, sizep);
+		error = ufs_read_range(cache[i].first, cache[i].blocks, off, buf, len, sizep);
 	}
 	lck_mtx_unlock(&mtk_ufs_lock);
 	return error;
@@ -737,9 +779,369 @@ mtk_ufs_safe_clear(void)
 	}
 }
 
+/* The link state from MediaTek's debug probe (ufs_mtk_dbg_sel + REG_UFS_PROBE >> 28): 2 up, 3 hibern8, 4 lost. */
+static uint32_t
+ufs_mtk_link_state(void)
+{
+	if (((ufs_rd(REG_MTK_HW_VER) >> 16) & 0xff) >= 0x36) {
+		ufs_wr(REG_MTK_DEBUG_SEL, 0x820820);
+		ufs_wr(REG_MTK_DEBUG_SEL_B0, 0x0);
+		ufs_wr(REG_MTK_DEBUG_SEL_B0 + 4, 0x55555555);
+		ufs_wr(REG_MTK_DEBUG_SEL_B0 + 8, 0xaaaaaaaa);
+		ufs_wr(REG_MTK_DEBUG_SEL_B0 + 12, 0xffffffff);
+	} else {
+		ufs_wr(REG_MTK_DEBUG_SEL, 0x20);
+	}
+	return ufs_rd(REG_MTK_PROBE) >> 28;
+}
+
+static void
+ufs_dump(const char *when)
+{
+	printf("UFS: %s: hce 0x%x hcs 0x%x is 0x%x ahit 0x%x refclk 0x%x xoufs 0x%x hwver 0x%x link %u\n", when,
+	    ufs_rd(REG_HCE), ufs_rd(REG_HCS), ufs_rd(REG_IS), ufs_rd(REG_AHIT), ufs_rd(REG_MTK_REFCLK_CTRL),
+	    ufs_rd(REG_MTK_XOUFS_CTRL), ufs_rd(REG_MTK_HW_VER), ufs_mtk_link_state());
+}
+
+static uint64_t
+ufs_sip(uint64_t x1, uint64_t x2)
+{
+	register uint64_t x0 __asm__("x0") = MTK_SIP_UFS_CONTROL;
+	register uint64_t r1 __asm__("x1") = x1;
+	register uint64_t r2 __asm__("x2") = x2;
+	register uint64_t r3 __asm__("x3") = 0;
+	__asm__ volatile ("smc #0" : "+r"(x0), "+r"(r1), "+r"(r2), "+r"(r3) : : "x4", "x5", "x6", "x7", "x8", "x9",
+	    "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory");
+	return x0;
+}
+
+/* Polls until (reg & mask) == want, at most us microseconds; true when it did. */
+static bool
+ufs_poll(uint32_t reg, uint32_t mask, uint32_t want, uint32_t us)
+{
+	for (uint32_t i = 0; i <= us; i += 10) {
+		if ((ufs_rd(reg) & mask) == want) {
+			return true;
+		}
+		delay(10);
+	}
+	return false;
+}
+
+/*
+ * Between LK and here (tens of seconds) the link may have gone idle: auto-hibernate on, the reference clock released,
+ * the link in hibern8. A command then fails with OCS 5 (peer communication failure). Wake it as Linux's ufs-mediatek
+ * does on resume: auto-hibernate off, reference clock requested (SiP notification, then the request/ack handshake),
+ * and a DME_HIBERNATE_EXIT if the link is in hibern8. Boot-arg mp_ufswake=0 skips it (only the state is printed).
+ */
+static void
+ufs_wake_link(void)
+{
+	uint32_t wake = 1;
+	PE_parse_boot_argn("mp_ufswake", &wake, sizeof(wake));
+	ufs_dump("before");
+	if (!wake) {
+		return;
+	}
+	if (ufs_rd(REG_AHIT)) {
+		ufs_wr(REG_AHIT, 0);
+	}
+	uint32_t rc = ufs_rd(REG_MTK_REFCLK_CTRL);
+	if ((rc & (REFCLK_REQUEST | REFCLK_ACK)) != (REFCLK_REQUEST | REFCLK_ACK)) {
+		uint64_t r = ufs_sip(UFS_MTK_SIP_REF_CLK_NOTIFICATION, 1);
+		ufs_wr(REG_MTK_REFCLK_CTRL, REFCLK_REQUEST);
+		bool ok = ufs_poll(REG_MTK_REFCLK_CTRL, REFCLK_ACK, REFCLK_ACK, 3000);
+		delay(100);
+		printf("UFS: refclk request: sip 0x%llx, ctrl 0x%x%s\n", r, ufs_rd(REG_MTK_REFCLK_CTRL), ok ? "" : " (no ack)");
+	}
+	uint32_t link = ufs_mtk_link_state();
+	if (link == VS_LINK_HIBERN8) {
+		if (!ufs_poll(REG_HCS, HCS_UCRDY, HCS_UCRDY, 100000)) {
+			printf("UFS: UIC not ready for hibern8 exit\n");
+		} else {
+			ufs_wr(REG_IS, IS_UCCS | IS_UHXS | IS_UHES | IS_UPMS);
+			ufs_wr(REG_UCMDARG1, 0);
+			ufs_wr(REG_UCMDARG2, 0);
+			ufs_wr(REG_UCMDARG3, 0);
+			ufs_wr(REG_UICCMD, UIC_HIBER_EXIT);
+			bool cc = ufs_poll(REG_IS, IS_UCCS, IS_UCCS, 500000);
+			bool hx = ufs_poll(REG_IS, IS_UHXS, IS_UHXS, 500000);
+			printf("UFS: hibern8 exit: %s, %s, result 0x%x, upmcrs %u\n", cc ? "accepted" : "no completion",
+			    hx ? "exited" : "no exit status", ufs_rd(REG_UCMDARG2) & 0xff, (ufs_rd(REG_HCS) >> 8) & 7);
+			ufs_wr(REG_IS, IS_UCCS | IS_UHXS | IS_UHES | IS_UPMS);
+		}
+	}
+	ufs_dump("after");
+}
+
+
+/* A UIC command (UFSHCI 5.6): 0 on success, else the result code, or -1 when it did not complete. *a3 gets UCMDARG3. */
+#define UIC_DME_GET         0x01
+#define UIC_DME_SET         0x02
+#define UIC_LINKSTARTUP     0x16
+#define UFS_MTK_SIP_DEVICE_RESET (1u << 1)
+#define PA_LOCAL_TX_LCC_ENABLE   0x155e
+#define VS_SAVEPOWERCONTROL      0xd0a6
+#define VS_UNIPROPOWERDOWNCONTROL 0xd0a8
+
+static int
+ufs_uic(uint32_t op, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t *a3out)
+{
+	if (!ufs_poll(REG_HCS, HCS_UCRDY, HCS_UCRDY, 100000)) {
+		return -1;
+	}
+	ufs_wr(REG_IS, IS_UCCS);
+	ufs_wr(REG_UCMDARG1, a1);
+	ufs_wr(REG_UCMDARG2, a2);
+	ufs_wr(REG_UCMDARG3, a3);
+	ufs_wr(REG_UICCMD, op);
+	if (!ufs_poll(REG_IS, IS_UCCS, IS_UCCS, 1000000)) {
+		return -1;
+	}
+	ufs_wr(REG_IS, IS_UCCS);
+	if (a3out) {
+		*a3out = ufs_rd(REG_UCMDARG3);
+	}
+	return (int)(ufs_rd(REG_UCMDARG2) & 0xff);
+}
+
+static int
+ufs_dme_set(uint32_t mib, uint32_t sel, uint32_t val)
+{
+	return ufs_uic(UIC_DME_SET, mib << 16 | sel, 0, val, NULL);
+}
+
+static int
+ufs_dme_get(uint32_t mib, uint32_t sel, uint32_t *val)
+{
+	return ufs_uic(UIC_DME_GET, mib << 16 | sel, 0, 0, val);
+}
+
+/*
+ * The host and the device from the start, as Linux's ufshcd_hba_enable + ufs-mediatek do at probe: host disabled,
+ * device reset (SiP, RST_n low 10 us), host enabled, MediaTek's pre-link (UniPro not in low power, TX LCC off, deep
+ * stall off), DME_LINKSTARTUP (3 tries). The link comes up in PWM-G1. Boot-arg mp_ufsreinit=0 skips it.
+ */
+static int
+ufs_reinit_link(void)
+{
+	ufs_wr(REG_HCE, 0);
+	if (!ufs_poll(REG_HCE, 1, 0, 10000)) {
+		printf("UFS: reinit: host did not stop\n");
+		return EIO;
+	}
+	ufs_sip(UFS_MTK_SIP_DEVICE_RESET, 0);
+	delay(15);
+	ufs_sip(UFS_MTK_SIP_DEVICE_RESET, 1);
+	delay(15000);
+	ufs_wr(REG_AHIT, 0);
+	ufs_wr(REG_HCE, 1);
+	delay(600);
+	if (!ufs_poll(REG_HCE, 1, 1, 100000)) {
+		printf("UFS: reinit: host did not start (hce 0x%x)\n", ufs_rd(REG_HCE));
+		return EIO;
+	}
+	ufs_wr(REG_AHIT, 0);
+	ufs_wr(REG_MTK_XOUFS_CTRL, ufs_rd(REG_MTK_XOUFS_CTRL) | 0x80);
+	ufs_wr(REG_IE, 0);
+	int r1 = ufs_dme_set(VS_UNIPROPOWERDOWNCONTROL, 0, 0);
+	int r2 = ufs_dme_set(PA_LOCAL_TX_LCC_ENABLE, 0, 0);
+	uint32_t spc = 0;
+	int r3 = ufs_dme_get(VS_SAVEPOWERCONTROL, 0, &spc);
+	int r4 = r3 ? r3 : ufs_dme_set(VS_SAVEPOWERCONTROL, 0, spc & ~(1u << 6));
+	printf("UFS: reinit: pre-link %d %d %d %d (savepower 0x%x)\n", r1, r2, r3, r4, spc);
+	int r = -1;
+	for (int i = 0; i < 3; i++) {
+		r = ufs_uic(UIC_LINKSTARTUP, 0, 0, 0, NULL);
+		if (r == 0 && (ufs_rd(REG_HCS) & HCS_DP)) {
+			break;
+		}
+		delay(1000);
+	}
+	/* reading the UIC error code registers clears them */
+	uint32_t pa = ufs_rd(0x38), dl = ufs_rd(0x3c);
+	ufs_wr(REG_IS, ufs_rd(REG_IS));
+	printf("UFS: reinit: link startup %d, hcs 0x%x, uecpa 0x%x uecdl 0x%x, link %u\n", r, ufs_rd(REG_HCS), pa, dl,
+	    ufs_mtk_link_state());
+	return (r == 0 && (ufs_rd(REG_HCS) & HCS_DP)) ? 0 : EIO;
+}
+
+/* One non-SCSI UPIU (NOP OUT, QUERY REQUEST) in slot 0, polled; the response UPIU is copied to resp[32]. */
+static int
+ufs_raw_upiu(const uint8_t *req, uint8_t *resp)
+{
+	struct utrd *utrd = (struct utrd *)(su.dma + DMA_UTRL);
+	struct ucd *ucd = (struct ucd *)(su.dma + DMA_UCD);
+	uint64_t ucd_pa = su.dma_pa + DMA_UCD;
+
+	bzero(utrd, sizeof(*utrd));
+	bzero(ucd, sizeof(*ucd));
+	memcpy(ucd->cmd, req, 32);
+	ucd->cmd[3] = ++su.tag;
+	utrd->dw0 = (1u << 28) | (1u << 24);
+	utrd->dw2 = 0x0f;
+	utrd->ucdba = (uint32_t)ucd_pa;
+	utrd->ucdbau = (uint32_t)(ucd_pa >> 32);
+	utrd->resp = (512u / 4) << 16 | (512u / 4);
+	dma_sync(DMA_UTRL, sizeof(*utrd));
+	dma_sync(DMA_UCD, sizeof(*ucd));
+	__builtin_arm_dsb(0xf);
+	ufs_wr(REG_UTRLDBR, 1);
+	if (!ufs_poll(REG_UTRLDBR, 1, 0, 1500000)) {
+		ufs_wr(REG_UTRLCLR, ~1u);
+		return ETIMEDOUT;
+	}
+	__builtin_arm_dsb(0xf);
+	ufs_wr(REG_IS, ufs_rd(REG_IS));
+	dma_sync(DMA_UTRL, sizeof(*utrd));
+	dma_sync(DMA_UCD, sizeof(*ucd));
+	memcpy(resp, ucd->resp, 32);
+	return (int)(utrd->dw2 & 0xff) ? EIO : 0;
+}
+
+/*
+ * The link from PWM-G1 to high speed, as Linux's ufshcd_change_power_mode does after device init: FAST mode, series B,
+ * gear min(boot-arg mp_ufsgear (default 3), the host's and the device's PA_MaxRxHSGear), all connected lanes, the
+ * PA_PWRModeUserData / DME_Local* timeouts Linux uses, then PA_PWRMode and the UIC power mode status (UPMCRS 1 =
+ * PWR_LOCAL). MediaTek's pre-change for gears below 4: PA_TxHsAdaptType = no adapt. mp_ufsgear=0 stays in PWM-G1.
+ * (devonn, 24 Nov 2026: in PWM-G1 the root read at about 0.8 MB/s and every process waited on page-ins.)
+ */
+#define UIC_DME_PEER_GET         0x03
+#define PA_CONNECTEDTXDATALANES  0x1561
+#define PA_CONNECTEDRXDATALANES  0x1581
+#define PA_MAXRXHSGEAR           0x1587
+#define PA_TXGEAR                0x1568
+#define PA_RXGEAR                0x1583
+#define PA_ACTIVETXDATALANES     0x1560
+#define PA_ACTIVERXDATALANES     0x1580
+#define PA_TXTERMINATION         0x1569
+#define PA_RXTERMINATION         0x1584
+#define PA_HSSERIES              0x156a
+#define PA_PWRMODE               0x1571
+#define PA_PWRMODEUSERDATA0      0x15b0
+#define PA_TXHSADAPTTYPE         0x15d4
+#define DME_LOCALFC0PROTECTIONTIMEOUTVAL 0xd041
+
+static int
+ufs_hs_mode(void)
+{
+	uint32_t want = 3;
+	PE_parse_boot_argn("mp_ufsgear", &want, sizeof(want));
+	if (want == 0) {
+		printf("UFS: power mode: PWM-G1 kept (mp_ufsgear=0)\n");
+		return 0;
+	}
+	uint32_t txl = 0, rxl = 0, hmax = 0, dmax = 0;
+	int e = ufs_dme_get(PA_CONNECTEDTXDATALANES, 0, &txl);
+	e = e ? e : ufs_dme_get(PA_CONNECTEDRXDATALANES, 0, &rxl);
+	e = e ? e : ufs_dme_get(PA_MAXRXHSGEAR, 0, &hmax);
+	e = e ? e : ufs_uic(UIC_DME_PEER_GET, PA_MAXRXHSGEAR << 16, 0, 0, &dmax);
+	if (e || txl == 0 || rxl == 0 || hmax == 0 || dmax == 0) {
+		printf("UFS: power mode: capabilities unreadable (%d: lanes %u/%u, max gear host %u device %u)\n",
+		    e, txl, rxl, hmax, dmax);
+		return EIO;
+	}
+	uint32_t gear = MIN(want, MIN(hmax, dmax));
+	static const uint32_t ud[6] = { 8191, 65535, 32767, 8191, 65535, 32767 };
+	int r = 0;
+	if (gear < 4) {
+		(void)ufs_dme_set(PA_TXHSADAPTTYPE, 0, 3);              /* PA_NO_ADAPT; absent before UniPro 1.8 */
+	}
+	r |= ufs_dme_set(PA_RXGEAR, 0, gear);
+	r |= ufs_dme_set(PA_ACTIVERXDATALANES, 0, rxl);
+	r |= ufs_dme_set(PA_RXTERMINATION, 0, 1);
+	r |= ufs_dme_set(PA_TXGEAR, 0, gear);
+	r |= ufs_dme_set(PA_ACTIVETXDATALANES, 0, txl);
+	r |= ufs_dme_set(PA_TXTERMINATION, 0, 1);
+	r |= ufs_dme_set(PA_HSSERIES, 0, 2);                        /* rate B */
+	for (uint32_t i = 0; i < 6; i++) {
+		r |= ufs_dme_set(PA_PWRMODEUSERDATA0 + i, 0, ud[i]);
+	}
+	for (uint32_t i = 0; i < 3; i++) {
+		r |= ufs_dme_set(DME_LOCALFC0PROTECTIONTIMEOUTVAL + i, 0, ud[i]);
+	}
+	if (r) {
+		printf("UFS: power mode: a DME_SET failed (0x%x)\n", r);
+		return EIO;
+	}
+	ufs_wr(REG_IS, IS_UPMS);
+	int pm = ufs_dme_set(PA_PWRMODE, 0, 1u << 4 | 1u);         /* FAST_MODE rx << 4 | FAST_MODE tx */
+	bool st = ufs_poll(REG_IS, IS_UPMS, IS_UPMS, 1000000);
+	uint32_t upmcrs = (ufs_rd(REG_HCS) >> 8) & 7;
+	ufs_wr(REG_IS, ufs_rd(REG_IS));
+	uint32_t g = 0, l = 0;
+	(void)ufs_dme_get(PA_RXGEAR, 0, &g);
+	(void)ufs_dme_get(PA_ACTIVERXDATALANES, 0, &l);
+	printf("UFS: power mode: HS-G%u series B, %u+%u lanes (max gear host %u device %u): pwrmode %d, %s, upmcrs %u, "
+	    "now gear %u lanes %u\n", gear, txl, rxl, hmax, dmax, pm, st ? "status" : "NO status", upmcrs, g, l);
+	return (pm == 0 && st && upmcrs == 1) ? 0 : EIO;
+}
+
+/* After a link startup: NOP OUT until NOP IN, then fDeviceInit set and polled until the device clears it. */
+static int
+ufs_device_init(void)
+{
+	uint8_t req[32], resp[32];
+	int err = ETIMEDOUT;
+	for (int i = 0; i < 10 && err; i++) {
+		bzero(req, sizeof(req));
+		req[0] = 0x00;                          /* NOP OUT */
+		err = ufs_raw_upiu(req, resp);
+		if (!err && resp[0] != 0x20) {
+			err = EIO;
+		}
+		if (err) {
+			delay(10000);
+		}
+	}
+	printf("UFS: NOP: %d (upiu 0x%x)\n", err, resp[0]);
+	if (err) {
+		return err;
+	}
+	bzero(req, sizeof(req));
+	req[0] = 0x16;                                  /* QUERY REQUEST */
+	req[5] = 0x81;                                  /* standard write */
+	req[12] = 0x06;                                 /* SET FLAG */
+	req[13] = 0x01;                                 /* fDeviceInit */
+	err = ufs_raw_upiu(req, resp);
+	printf("UFS: set fDeviceInit: %d (upiu 0x%x response 0x%x)\n", err, resp[0], resp[6]);
+	if (err) {
+		return err;
+	}
+	for (int i = 0; i < 2000; i++) {
+		bzero(req, sizeof(req));
+		req[0] = 0x16;
+		req[5] = 0x01;                          /* standard read */
+		req[12] = 0x05;                         /* READ FLAG */
+		req[13] = 0x01;
+		err = ufs_raw_upiu(req, resp);
+		if (err || resp[6]) {
+			printf("UFS: read fDeviceInit: %d (response 0x%x)\n", err, resp[6]);
+			return err ? err : EIO;
+		}
+		if (!(resp[23] & 1)) {
+			printf("UFS: device initialised after %d polls\n", i);
+			return 0;
+		}
+		delay(1000);
+	}
+	printf("UFS: fDeviceInit still set after 2 s\n");
+	return ETIMEDOUT;
+}
+
 static int
 ufs_take_over_host(void)
 {
+	ufs_wake_link();
+	uint32_t reinit = 1;
+	PE_parse_boot_argn("mp_ufsreinit", &reinit, sizeof(reinit));
+	if (reinit) {
+		int e = ufs_reinit_link();
+		if (e) {
+			return e;
+		}
+		ufs_dump("reinit");
+	}
 	uint32_t hce = ufs_rd(REG_HCE), hcs = ufs_rd(REG_HCS);
 	if (!(hce & 1) || !(hcs & HCS_DP) || !(hcs & HCS_UTRLRDY)) {
 		printf("UFS: host not ready (hce 0x%x hcs 0x%x)\n", hce, hcs);
@@ -768,6 +1170,16 @@ ufs_take_over_host(void)
 		printf("UFS: host did not take our request list\n");
 		return EIO;
 	}
+	if (reinit) {
+		int e = ufs_device_init();
+		if (e == 0 && ufs_hs_mode() != 0) {
+			/* a failed change can leave the link down: start again, and stay in PWM-G1 */
+			printf("UFS: power mode change failed: link again, PWM-G1\n");
+			e = ufs_reinit_link();
+			e = e ? e : ufs_device_init();
+		}
+		return e;
+	}
 	return 0;
 }
 
@@ -784,6 +1196,63 @@ static int
 mtk_ufs_close(__unused dev_t dev, __unused int flags, __unused int devtype, __unused struct proc *p)
 {
 	return 0;
+}
+
+/*
+ * Boot-arg mp_ufstest=<partition block>: read 4 MiB from there four ways (1 MiB commands, 16 KiB, 4 KiB, and 1 MiB
+ * again) with the bounce buffer poisoned before each command, and print an FNV-1a hash per MiB and how many 4 KiB
+ * blocks still held the poison (data the host never wrote). The host compares the hashes with the image's.
+ */
+static uint64_t
+ufs_fnv(uint64_t h, const uint8_t *p, uint32_t n)
+{
+	for (uint32_t i = 0; i < n; i++) {
+		h = (h ^ p[i]) * 0x100000001b3ull;
+	}
+	return h;
+}
+
+static void
+ufs_selftest(void)
+{
+	uint32_t at = 0;
+	if (!PE_parse_boot_argn("mp_ufstest", &at, sizeof(at)) || at == 0) {
+		return;
+	}
+	uint8_t *b = (uint8_t *)(su.dma + DMA_BOUNCE);
+	static const uint32_t per[4] = { 256, 4, 1, 256 };
+	lck_mtx_lock(&mtk_ufs_lock);
+	for (int c = 0; c < 4; c++) {
+		uint64_t h[4];
+		uint32_t poison[4], errs[4];
+		for (int m = 0; m < 4; m++) {
+			h[m] = 0xcbf29ce484222325ull;
+			poison[m] = errs[m] = 0;
+			for (uint32_t blk = 0; blk < 256; blk += per[m]) {
+				memset(b, 0x5a, per[m] * UFS_BLOCK);
+				dma_sync(DMA_BOUNCE, per[m] * UFS_BLOCK);
+				if (ufs_read_blocks(su.first_block + at + c * 256 + blk, per[m]) != 0) {
+					errs[m]++;
+				}
+				for (uint32_t k = 0; k < per[m]; k++) {
+					const uint64_t *q = (const uint64_t *)(b + k * UFS_BLOCK);
+					uint32_t w = 0;
+					while (w < UFS_BLOCK / 8 && q[w] == 0x5a5a5a5a5a5a5a5aull) {
+						w++;
+					}
+					if (w == UFS_BLOCK / 8) {
+						poison[m]++;
+					}
+				}
+				h[m] = ufs_fnv(h[m], b, per[m] * UFS_BLOCK);
+			}
+		}
+		printf("ufstest %d: %016llx/%u/%u %016llx/%u/%u %016llx/%u/%u %016llx/%u/%u\n", c,
+		    h[0], poison[0], errs[0], h[1], poison[1], errs[1], h[2], poison[2], errs[2], h[3], poison[3], errs[3]);
+	}
+	lck_mtx_unlock(&mtk_ufs_lock);
+	printf("ufstest: done\n");
+	delay(15 * 1000 * 1000);
 }
 
 static void
@@ -814,7 +1283,9 @@ mtk_ufs_strategy(buf_t bp)
 		goto done;
 	}
 
+	uint64_t t_in = mach_absolute_time();
 	lck_mtx_lock(&mtk_ufs_lock);
+	uint64_t t_locked = mach_absolute_time();
 	for (uint32_t done = 0; done < count;) {
 		uint64_t pos = off + done;
 		uint64_t lba = pos / UFS_BLOCK;
@@ -842,6 +1313,24 @@ mtk_ufs_strategy(buf_t bp)
 		}
 		done += want;
 		buf_setresid(bp, count - done);
+	}
+	if (ufs_stat_on) {
+		uint64_t now = mach_absolute_time(), ns, lns, per;
+		absolutetime_to_nanoseconds(now - t_in, &ns);
+		absolutetime_to_nanoseconds(t_locked - t_in, &lns);
+		ufs_st.reqs++;
+		ufs_st.bytes += count;
+		ufs_st.ns += ns;
+		ufs_st.lock_ns += lns;
+		ufs_st.max_ns = MAX(ufs_st.max_ns, ns);
+		nanoseconds_to_absolutetime(15ull * NSEC_PER_SEC, &per);
+		if (now - ufs_st.last > per) {
+			printf("UFS: %llu %s, %llu KiB, mean %llu us (lock wait %llu us), max %llu us\n", ufs_st.reqs,
+			    "requests", ufs_st.bytes / 1024, ufs_st.ns / ufs_st.reqs / 1000,
+			    ufs_st.lock_ns / ufs_st.reqs / 1000, ufs_st.max_ns / 1000);
+			bzero(&ufs_st, sizeof(ufs_st));
+			ufs_st.last = now;
+		}
 	}
 	lck_mtx_unlock(&mtk_ufs_lock);
 	buf_unmap(bp);
@@ -1051,6 +1540,7 @@ mtk_ufs_init(void)
 	PE_parse_boot_argn_alias("mp_ufswait", "ufswait", &wait, sizeof(wait));
 	su.cache = (cache == 1);
 	su.wait = (wait == 1);
+	PE_parse_boot_argn("mp_ufsstat", &ufs_stat_on, sizeof(ufs_stat_on));
 
 	su.regs = ml_io_map(reg[0], reg[1]);
 	/* A host without 64-bit addressing gets DMA memory below 4 GiB. */
@@ -1113,6 +1603,7 @@ mtk_ufs_init(void)
 	printf("UFS: \"%s\" on LUN %u: first block 0x%llx, %llu MiB, %s, DMA at 0x%llx\n",
 	    want, su.lun, su.first_block, su.nblocks * UFS_BLOCK >> 20,
 	    su.writable ? "read-write" : "read-only", su.dma_pa);
+	ufs_selftest();
 	mapple_log_start();
 	proc_sampler_start();
 	return 0;

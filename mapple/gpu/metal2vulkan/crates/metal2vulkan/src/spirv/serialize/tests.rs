@@ -13,6 +13,7 @@ mod forwarded;
 mod lazy;
 mod model_rules;
 mod specialize;
+mod spirv_1_4;
 
 use std::collections::BTreeMap;
 
@@ -132,8 +133,12 @@ pub(super) fn assert_spirv_valid(m: TypedModule) -> Vec<u32> {
     if let Err(e) = crate::spirv::verify::check_structure(&m, &mut meter) {
         panic!("the owned verifier rejected a builder module: {e}");
     }
+    let spirv_1_4 = m.clone();
     let r = serialize(m).expect("serialize");
     let words = relocate(&r, &link_all(&r)).expect("relocate");
+    // mapple: every family also serializes as SPIR-V 1.4 and passes `spirv-val` for a Vulkan 1.1
+    // device with `VK_KHR_spirv_1_4`.
+    spirv_1_4::assert_spirv_1_4_valid(spirv_1_4);
     if let Err(e) = crate::spirv::requirements::tests::check_against_registry(&r.requirements) {
         panic!(
             "requirements disagree with the registry:\n{e}\nrequirements: {:?}",

@@ -866,9 +866,12 @@ therm_tick(void)
  * 0183: the display presented a frame or the touch screen reported a contact (any thread, never blocks; not from
  * interrupt context). Boosts LL and big for mp_cpufreq_boost_ms from now (see the top).
  */
+extern void mt6855_cpufreq_ui_activity(void);    /* mt6855_cpufreq.c: the same signal on MT6855 */
+
 void
 mt6781_cpufreq_ui_activity(void)
 {
+	mt6855_cpufreq_ui_activity();
 	if (!gBoost || !gGov) {
 		return;
 	}

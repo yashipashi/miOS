@@ -225,6 +225,7 @@ surface! {
         struct DevicePolicy N;
         struct DeviceProfile O;
         struct SpirvValidation N;
+        enum SpirvVersion N;
         struct EnabledCaps N;
         struct FragmentCaps N;
         struct ImageCaps N;
@@ -581,6 +582,7 @@ surface! {
         fn image_view_type;
         fn image_type;
         fn storage_image_choice;
+        fn identity_storage_format;
         fn storage_view_formats;
         fn ycbcr;
         fn writes_dropped;

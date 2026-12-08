@@ -11,7 +11,9 @@
 //! - **In, once a submission.** The upload that leads a submission copies the bytes into the
 //!   image of every such texture a segment of the submission uses before any command of the
 //!   segment wrote the buffer (the segment leans on the leading copy), all between one pair of
-//!   barriers. Metal reads Shared
+//!   barriers. A first full-image Clear or DontCare load needs no incoming texels;
+//!   its image starts with that operation instead of a copy. Earlier reads still
+//!   retain their leading copy, and partial loads keep their outside pixels. Metal reads Shared
 //!   memory when the command buffer executes; every member of a group was committed before the
 //!   group was submitted and none has been seen complete, so a CPU write between two members'
 //!   commits races an uncompleted command buffer, and Metal does not define which bytes it sees;
@@ -224,7 +226,7 @@ impl Overs {
         let mut copies = Copies::default();
         for (reached, _) in reached {
             let span = match reached {
-                Reached::Texture(texture) => match self.uses(texture, &mut copies) {
+                Reached::Texture(texture) => match self.uses(texture, false, &mut copies) {
                     true => continue,
                     false => match texture.in_place_span() {
                         Some(span) => span,
@@ -250,20 +252,21 @@ impl Overs {
     /// wrote since they last went back, then its copy in where its image is stale, or, at its
     /// first use in the segment, where a command of the segment wrote memory its texels lie in;
     /// false for any other texture.
-    fn uses(&mut self, texture: &Arc<TextureInner>, copies: &mut Copies) -> bool {
+    fn uses(&mut self, texture: &Arc<TextureInner>, discard: bool, copies: &mut Copies) -> bool {
         if !texture.copied_shared() {
             return false;
         }
-        let id = texture.id();
+        let Some((_, copy)) = texture.copied_over() else {
+            return false;
+        };
+        self.use_copy(texture.id(), copy, discard, copies);
+        true
+    }
+
+    fn use_copy(&mut self, id: u32, copy: OverCopy, discard: bool, copies: &mut Copies) {
         let found = self.used.iter().rposition(|used| used.texture == id);
         if self.ahead > 0 {
-            let memory = match found {
-                Some(at) => self.used[at].copy.memory,
-                None => match texture.copied_over() {
-                    Some((_, copy)) => copy.memory,
-                    None => return false,
-                },
-            };
+            let memory = copy.memory;
             // The other image goes back to the memory, which the copy in reads: this texture's
             // image is stale since that write (`after`), or takes its first copy in after it.
             self.backs(&mut copies.back, |used| {
@@ -272,30 +275,34 @@ impl Overs {
         }
         if let Some(at) = found {
             let used = &mut self.used[at];
-            if used.image_stale {
+            if used.image_stale && !discard {
                 copies.into.push(used.copy);
-                used.image_stale = false;
             }
-            return true;
+            used.image_stale = false;
+            return;
         }
-        let Some((_, copy)) = texture.copied_over() else {
-            return false;
-        };
         let wrote = self.unbound
             || self.wrote.meets(copy.memory)
             || (self.backed.iter()).any(|&(span, _)| span.meets(copy.memory));
-        if wrote {
+        if wrote && !discard {
             copies.into.push(copy);
         }
         self.under.insert(copy.memory.block);
         self.used.push(Used {
             texture: id,
             copy,
-            leans: !wrote,
+            leans: !wrote && !discard,
             image_stale: false,
             buffer_stale: false,
         });
-        true
+    }
+
+    /// A whole-image Clear or DontCare load needs none of this image's old
+    /// contents. Preserve earlier reads' leading copy and other aliases' backs.
+    pub(crate) fn discard(&mut self, texture: &Arc<TextureInner>) -> Copies {
+        let mut copies = Copies::default();
+        self.uses(texture, true, &mut copies);
+        copies
     }
 
     /// Each used texture's copy back, into `back`, where its image is ahead of its buffer and
@@ -631,6 +638,21 @@ struct Exported {
 /// whose bytes shaders reach in the block, and a texture buffer's storage element at an index over such bytes. A surface's block in the copy form is
 /// the surface's own, so its address goes out only through its buffer
 /// ([`crate::Surface::buffer`]). Within a segment the Shared rules stand.
+/// mapple diagnostics: why textures over announced blocks take their copies in. Indices: made,
+/// taken with no entry, taken owed, skipped, owed by an untracked write, by a write through an
+/// address, by a tracked write, by another texture's copy back, by an outside event.
+pub static EXPORTED_REASONS: [std::sync::atomic::AtomicU64; 9] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 9];
+
+fn reason(index: usize) {
+    EXPORTED_REASONS[index].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The counts of [`EXPORTED_REASONS`].
+pub fn exported_reasons() -> [u64; 9] {
+    std::array::from_fn(|i| EXPORTED_REASONS[i].load(std::sync::atomic::Ordering::Relaxed))
+}
+
 #[derive(Default)]
 pub(crate) struct ExportedOvers {
     entries: Vec<Exported>,
@@ -647,6 +669,7 @@ impl ExportedOvers {
     ) {
         self.entries
             .retain(|entry| entry.texture.strong_count() > 0);
+        reason(0);
         self.entries.push(Exported {
             texture: Arc::downgrade(texture),
             id: texture.id(),
@@ -667,6 +690,7 @@ impl ExportedOvers {
         };
         for entry in &mut self.entries {
             if entry.memory.meets(span) {
+                reason(8);
                 entry.owed = Some(entry.owed.map_or(number, |owed| owed.max(number)));
             }
         }
@@ -679,11 +703,14 @@ impl ExportedOvers {
         let found = (self.entries.iter_mut())
             .find(|entry| entry.image == copy.image && entry.texture.strong_count() > 0);
         let Some(entry) = found else {
+            reason(1);
             return true;
         };
         let Some(owed) = entry.owed else {
+            reason(3);
             return false;
         };
+        reason(2);
         if owed <= through {
             entry.owed = None;
         }
@@ -700,10 +727,21 @@ impl ExportedOvers {
             .retain(|entry| entry.texture.strong_count() > 0);
         for entry in &mut self.entries {
             let memory = entry.memory;
-            let changed = leans.untracked
-                || (leans.unbound && entry.addressed.load(Relaxed))
-                || leans.wrote.meets(memory)
-                || (leans.backed.iter()).any(|&(span, by)| span.meets(memory) && by != entry.id);
+            let why = if leans.untracked {
+                4
+            } else if leans.unbound && entry.addressed.load(Relaxed) {
+                5
+            } else if leans.wrote.meets(memory) {
+                6
+            } else if (leans.backed.iter()).any(|&(span, by)| span.meets(memory) && by != entry.id) {
+                7
+            } else {
+                0
+            };
+            let changed = why != 0;
+            if changed {
+                reason(why);
+            }
             if changed {
                 entry.owed = Some(entry.owed.unwrap_or(0));
             }
@@ -900,5 +938,99 @@ impl ManagedOvers {
         };
         self.backs(Some(range), backs);
         Some(copy)
+    }
+}
+
+#[cfg(test)]
+mod discard_tests {
+    use super::*;
+    use crate::counters::{OverCause, OverCopyKind};
+    use crate::texture::CopyUnit;
+    use crate::{PixelFormat, TextureUsage};
+    use ash::vk;
+    use ash::vk::Handle;
+
+    fn copy(image: u64) -> OverCopy {
+        OverCopy {
+            image: vk::Image::from_raw(image),
+            home: vk::ImageLayout::GENERAL,
+            aspects: vk::ImageAspectFlags::COLOR,
+            buffer: vk::Buffer::from_raw(1),
+            region: vk::BufferImageCopy::default(),
+            unit: CopyUnit {
+                aspect: vk::ImageAspectFlags::COLOR,
+                bytes: 4,
+                block: [1, 1],
+            },
+            range: (0, 8192),
+            memory: Span {
+                block: BlockId(1),
+                start: 0,
+                end: 8192,
+            },
+            bytes: 8192,
+            shared: true,
+            imported: true,
+            exported: false,
+            kind: OverCopyKind {
+                cause: OverCause::LinearFeatures,
+                pixel_format: PixelFormat::RGBA8Unorm,
+                width: 64,
+                height: 32,
+                usage: TextureUsage::RENDER_TARGET | TextureUsage::SHADER_READ,
+            },
+        }
+    }
+
+    #[test]
+    fn first_discard_needs_neither_a_leading_copy_nor_a_copy_of_earlier_buffer_writes() {
+        for wrote in [false, true] {
+            let mut overs = Overs::default();
+            let image = copy(1);
+            if wrote {
+                overs.wrote.insert(image.memory);
+            }
+            let mut copies = Copies::default();
+            overs.use_copy(1, image, true, &mut copies);
+            assert!(copies.is_empty());
+            assert!(!overs.used[0].leans);
+            assert!(!overs.used[0].image_stale);
+        }
+    }
+
+    #[test]
+    fn discard_does_not_remove_the_leading_copy_an_earlier_read_needed() {
+        let mut overs = Overs::default();
+        let mut copies = Copies::default();
+        overs.use_copy(1, copy(1), false, &mut copies);
+        overs.use_copy(1, copy(1), true, &mut copies);
+        assert!(overs.used[0].leans);
+        assert!(copies.is_empty());
+    }
+
+    #[test]
+    fn a_discard_keeps_the_dirty_overlapping_alias_copy_back() {
+        let mut overs = Overs::default();
+        let mut copies = Copies::default();
+        overs.use_copy(1, copy(1), true, &mut copies);
+        overs.used[0].buffer_stale = true;
+        overs.ahead = 1;
+        overs.use_copy(2, copy(2), true, &mut copies);
+        assert_eq!(copies.back.len(), 1);
+        assert_eq!(copies.back[0].image, vk::Image::from_raw(1));
+        assert!(copies.into.is_empty());
+        assert_eq!(overs.ahead, 0);
+        assert!(!overs.used[1].leans);
+    }
+
+    #[test]
+    fn an_ordinary_use_still_uploads_after_a_buffer_write() {
+        let mut overs = Overs::default();
+        let image = copy(1);
+        overs.wrote.insert(image.memory);
+        let mut copies = Copies::default();
+        overs.use_copy(1, image, false, &mut copies);
+        assert_eq!(copies.into.len(), 1);
+        assert!(!overs.used[0].leans);
     }
 }

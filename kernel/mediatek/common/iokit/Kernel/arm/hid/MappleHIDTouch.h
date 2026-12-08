@@ -29,12 +29,20 @@ class MappleHIDTouch : public IOHIDEventService {
 public:
 	virtual bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
 	void touch(int finger, bool down, int x, int y);
+	IOReturn setProperties(OSObject *properties) APPLE_KEXT_OVERRIDE;
+	bool testWakeTap(void);
+	bool testSwipe(int x0, int y0, int x1, int y1, unsigned milliseconds);
+	virtual bool supportsWakeTap(void) const { return false; }
 protected:
 	virtual UInt32 getPrimaryUsagePage() APPLE_KEXT_OVERRIDE { return kHIDPage_Digitizer; }
 	virtual UInt32 getPrimaryUsage() APPLE_KEXT_OVERRIDE { return kHIDUsage_Dig_TouchScreen; }
 	virtual UInt32 getProductID() APPLE_KEXT_OVERRIDE { return 2; }
 protected:
 	IOLock *fLock;
+	SInt32 fDetectionMode;
+	bool fWakeContact[MAPPLE_TOUCH_FINGERS];
+	int fWakeX[MAPPLE_TOUCH_FINGERS], fWakeY[MAPPLE_TOUCH_FINGERS];
+	uint64_t fWakeUntil[MAPPLE_TOUCH_FINGERS];
 	int fLogicalW, fLogicalH, fOffX, fOffY;
 	struct mapple_lb fLb;		/* mp_fb_letterbox: the picture on the panel, w 0 = off */
 	bool fDown[MAPPLE_TOUCH_FINGERS];

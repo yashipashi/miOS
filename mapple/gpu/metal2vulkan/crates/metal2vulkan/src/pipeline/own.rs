@@ -59,7 +59,7 @@ pub fn own_kernel(kernel: OwnKernel, profile: &DeviceProfile) -> Result<Vec<u32>
     let mut meter = Meter::new(&Budget::default());
     crate::spirv::verify::verify(&module, profile, &mut meter)?;
     // The module names no resource: it has no relocation.
-    Ok(crate::spirv::serialize::serialize(module)?.words)
+    Ok(crate::spirv::serialize::serialize_for(module, profile.spirv_version())?.words)
 }
 
 /// A `u32` constant.

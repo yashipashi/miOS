@@ -87,6 +87,18 @@ pub fn record(
     runs: u32,
     validated: Validated,
 ) -> Result<Answer, RecordError> {
+    record_with_host_check(case, side, runs, validated, check_host)
+}
+
+/// Record mode with its host observation supplied by the caller inside this crate. Unit tests
+/// exercise the recording algorithm with a synthetic side and a synthetic matching host.
+pub(crate) fn record_with_host_check(
+    case: &dyn Case,
+    side: &mut dyn Side,
+    runs: u32,
+    validated: Validated,
+    check_host: impl FnOnce() -> Result<(), RecordError>,
+) -> Result<Answer, RecordError> {
     if let Some(reason) = case.metal_source().forbidden() {
         return Err(RecordError::Forbidden {
             case: case.name().to_owned(),

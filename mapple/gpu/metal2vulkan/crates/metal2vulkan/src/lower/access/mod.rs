@@ -693,6 +693,11 @@ pub struct AccessPlan {
     /// The function compiles under the identity domains: a device-address slot's address is its
     /// own field ([`address_field`]).
     pub identity: bool,
+    /// Identity texture-handle loads, for charging their inline metadata conversions.
+    pub identity_heap_loads: u64,
+    /// Raw pixel formats whose identity storage views exchange red and blue. Their
+    /// handle loads carry the conversion in `HANDLE_RED_BLUE`, beside the element.
+    pub identity_storage_swaps: Vec<u32>,
     /// Under the identity domains with containment on ([`identity_contained`]), the buffer slots
     /// an access may reach at a byte offset that is not a translation-time constant
     /// ([`note_variable`]): each reads its `PushField::SlotBounds`, and each of those accesses

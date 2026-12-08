@@ -23,6 +23,7 @@
 
 use crate::spv::{Decoration, Op};
 
+use crate::device::profile::SpirvVersion;
 use crate::device::requirements::Requirements;
 use crate::pipeline::sym::{ResourceKind, Symbol};
 use crate::spirv::builder::mesh_per_primitive;
@@ -35,15 +36,20 @@ use crate::spirv::ir::{
     TypedModule, UnOp, Unrolling, ValueOrigin,
 };
 use crate::spirv::requirements::{
-    spirv_extension_name, uses_physical_storage_buffer, uses_vulkan_memory_model,
+    for_spirv_1_4, spirv_extension_name, uses_physical_storage_buffer, uses_vulkan_memory_model,
 };
 
 mod non_writable;
 #[cfg(test)]
 mod tests;
 
-/// The SPIR-V version every profile emits: 1.5.
+/// The SPIR-V version every profile emits: 1.5 (mapple: but a profile of
+/// `SpirvVersion::V1_4`, [`serialize_for`]).
 pub const SPIRV_VERSION: u32 = 0x0001_0500;
+
+/// mapple: the header version words a module of this crate may carry: 1.5, or 1.4 for a
+/// profile of `SpirvVersion::V1_4`.
+pub const SPIRV_VERSIONS: [u32; 2] = [SPIRV_VERSION, SpirvVersion::V1_4.word()];
 
 // A loop's `PartialCount` (`Unrolling::PartialCount`) is SPIR-V 1.4's.
 const _: () = assert!(SPIRV_VERSION >= 0x0001_0400);
@@ -111,12 +117,33 @@ pub fn relocate(r: &RelocatableModule, link: &impl SymbolTable) -> BResult<Vec<u
 /// inlines every function whatever its control (Mesa's) is unchanged. No other function takes a
 /// control: NVIDIA's driver ran a kernel of many plain routines 8.1 times as long with it on the
 /// RTX 3090.
+// mapple: the library serializes through `serialize_for`; the tests through this.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn serialize(m: TypedModule) -> BResult<RelocatableModule> {
+    serialize_for(m, SpirvVersion::V1_5)
+}
+
+/// mapple: [`serialize`] in SPIR-V `version`, a profile's
+/// (`DeviceProfile::spirv_version`). [`SpirvVersion::V1_5`] is [`serialize`] itself. Under
+/// [`SpirvVersion::V1_4`] the header says 1.4, the module declares its requirements as 1.4 does
+/// (`spirv::requirements::for_spirv_1_4`: each capability 1.5 made core with its extension), and
+/// so does the returned module's `requirements`. The entry interface already lists every global
+/// its call tree references (the 1.4 rule). The one 1.5-only form the builder can make, an
+/// `OpGroupNonUniformQuadBroadcast` whose index is not a constant (1.5 allows a dynamically
+/// uniform one), is refused (`NotConstant(1)`); the lowering only makes constant ones.
+pub fn serialize_for(m: TypedModule, version: SpirvVersion) -> BResult<RelocatableModule> {
+    let requirements = match version {
+        SpirvVersion::V1_4 => {
+            quad_broadcasts_constant(&m)?;
+            for_spirv_1_4(&m.requirements)
+        }
+        _ => m.requirements.clone(),
+    };
     let ids = Ids::assign(&m)?;
     let mut w = Writer::default();
     // Header; the bound is patched below.
     w.words
-        .extend_from_slice(&[crate::spv::MAGIC_NUMBER, SPIRV_VERSION, 0, 0, 0]);
+        .extend_from_slice(&[crate::spv::MAGIC_NUMBER, version.word(), 0, 0, 0]);
     let mut controls: Vec<(BlockId, Unrolling)> = m
         .loops
         .iter()
@@ -128,6 +155,7 @@ pub fn serialize(m: TypedModule) -> BResult<RelocatableModule> {
         m: &m,
         ids: &ids,
         controls,
+        requirements: &requirements,
     };
     s.preamble(&mut w)?;
     s.annotations(&mut w)?;
@@ -141,8 +169,34 @@ pub fn serialize(m: TypedModule) -> BResult<RelocatableModule> {
     Ok(RelocatableModule {
         words: w.words,
         relocs: w.relocs,
-        requirements: m.requirements,
+        requirements,
     })
+}
+
+/// mapple: refuse an `OpGroupNonUniformQuadBroadcast` whose index is not a constant, which SPIR-V
+/// before 1.5 requires.
+fn quad_broadcasts_constant(m: &TypedModule) -> BResult<()> {
+    for b in &m.blocks {
+        for n in &b.insts {
+            if let Inst::Group {
+                op: GroupInst::QuadBroadcast { index, .. },
+                ..
+            } = &n.inst
+            {
+                let constant = m
+                    .values
+                    .get(index.index())
+                    .is_some_and(|d| matches!(d.origin, ValueOrigin::Const(_)));
+                if !constant {
+                    return Err(BuildError::Operand {
+                        op: Op::GroupNonUniformQuadBroadcast,
+                        rule: crate::spirv::error::OperandRule::NotConstant(1),
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The heap bytes of the id tables [`serialize`] holds while it writes `m`, for the byte ledger: one
@@ -858,6 +912,8 @@ struct Ser<'a> {
     /// The headers of the loops whose `OpLoopMerge` asks something of the driver's unrolling,
     /// with what they ask, sorted ([`crate::spirv::ir::LoopMeta::unrolling`]).
     controls: Vec<(BlockId, Unrolling)>,
+    /// The requirements the module declares: its own, or under SPIR-V 1.4 those 1.4 declares.
+    requirements: &'a Requirements,
 }
 
 impl Ser<'_> {
@@ -921,7 +977,7 @@ impl Ser<'_> {
     // ---- Preamble ----
 
     fn preamble(&self, w: &mut Writer) -> BResult<()> {
-        let r = &self.m.requirements;
+        let r = self.requirements;
         for c in &r.spirv_capabilities {
             w.inst(Op::Capability, &[c.as_raw()])?;
         }

@@ -141,6 +141,9 @@ def adt_dram(adt_blob):
 
 
 def build(kernel_path, adt_path, cmdline, ramdisk_path=None):
+    cl = cmdline.encode()
+    if b'\0' in cl or len(cl) >= BOOT_LINE_LENGTH:
+        raise ValueError(f'boot command line must be NUL-free and at most {BOOT_LINE_LENGTH - 1} bytes; got {len(cl)} bytes')
     buf = bytearray(open(kernel_path, 'rb').read())
     m = parse_macho(buf)
     nfix = apply_chained_fixups(buf, m)
@@ -183,7 +186,6 @@ def build(kernel_path, adt_path, cmdline, ramdisk_path=None):
     struct.pack_into('<8sII', out, 0, b'MAPPLEPL', 1, len(pieces))
     struct.pack_into('<7Q', out, 0x10, virt_base, m['entry'], adt_off, len(adt_blob), kernel_end,
                      PHYS_BASE, MEM_SIZE)
-    cl = cmdline.encode()[:BOOT_LINE_LENGTH - 1]
     out[CMDLINE:CMDLINE + len(cl)] = cl
     for i, t in enumerate(seg_table):
         struct.pack_into('<4Q', out, SEG_TABLE + 32 * i, *t)
@@ -199,7 +201,10 @@ if __name__ == '__main__':
     ap.add_argument('--cmdline', default='debug=0xc serial=3 cpus=1 keepsyms=1')
     ap.add_argument('--ramdisk', help='root image for md0 (boot with rd=md0)')
     a = ap.parse_args()
-    blob, info = build(a.kernel, a.adt, a.cmdline, a.ramdisk)
+    try:
+        blob, info = build(a.kernel, a.adt, a.cmdline, a.ramdisk)
+    except ValueError as error:
+        ap.error(str(error))
     open(a.out, 'wb').write(blob)
     for k, v in info.items():
         if k != 'segs':

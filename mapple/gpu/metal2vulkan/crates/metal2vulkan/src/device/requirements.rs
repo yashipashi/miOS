@@ -943,6 +943,8 @@ pub enum SpirvExtension {
     KhrPostDepthCoverage,
     // Appended.
     ExtFloat8,
+    // Appended (mapple): declared only by a SPIR-V 1.4 module, where 1.5 made it core.
+    Khr8bitStorage,
 }
 
 /// The SPIR-V capabilities a module's [`Requirements`] list without the feature that enables them,

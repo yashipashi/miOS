@@ -14,6 +14,7 @@ use super::query::{
     DepthClampControlFeatures, Maintenance10Properties, Maintenance8Features, ShaderFloat8Features,
     ShaderFmaFeatures, ALL_FEATURES,
 };
+use super::query::{LowerFloor, PVR_API_VERSION, PVR_DEVICE_EXTENSIONS};
 use crate::device::description::FormatProperties;
 use crate::device::profile::Independence;
 use crate::device::requirements::{ApiVersion, VkExtension, VkFeature};
@@ -106,6 +107,18 @@ impl FakeDevice {
             DeviceDescription::query(&instance, self.handle(), self.instance_api)
         }
     }
+
+    /// mapple: the query under the lower floor `floor`.
+    fn query_under(&self, floor: LowerFloor) -> Result<DeviceDescription, Error> {
+        let static_fn = ash::StaticFn {
+            get_instance_proc_addr: fake_get_instance_proc_addr,
+        };
+        // SAFETY: as in `query`.
+        unsafe {
+            let instance = ash::Instance::load(&static_fn, avk::Instance::from_raw(1));
+            DeviceDescription::query_under(&instance, self.handle(), self.instance_api, floor)
+        }
+    }
 }
 
 /// # Safety
@@ -171,6 +184,25 @@ fn feature_struct_size(ty: avk::StructureType) -> usize {
         avk::PhysicalDeviceMeshShaderFeaturesEXT<'static>,
         avk::PhysicalDeviceAccelerationStructureFeaturesKHR<'static>,
         avk::PhysicalDevicePortabilitySubsetFeaturesKHR<'static>,
+        // mapple: the promoted structures of a Vulkan 1.1 device.
+        avk::PhysicalDevice16BitStorageFeatures<'static>,
+        avk::PhysicalDeviceMultiviewFeatures<'static>,
+        avk::PhysicalDeviceVariablePointersFeatures<'static>,
+        avk::PhysicalDeviceSamplerYcbcrConversionFeatures<'static>,
+        avk::PhysicalDeviceShaderDrawParametersFeatures<'static>,
+        avk::PhysicalDevice8BitStorageFeatures<'static>,
+        avk::PhysicalDeviceShaderAtomicInt64Features<'static>,
+        avk::PhysicalDeviceShaderFloat16Int8Features<'static>,
+        avk::PhysicalDeviceDescriptorIndexingFeatures<'static>,
+        avk::PhysicalDeviceScalarBlockLayoutFeatures<'static>,
+        avk::PhysicalDeviceImagelessFramebufferFeatures<'static>,
+        avk::PhysicalDeviceUniformBufferStandardLayoutFeatures<'static>,
+        avk::PhysicalDeviceShaderSubgroupExtendedTypesFeatures<'static>,
+        avk::PhysicalDeviceSeparateDepthStencilLayoutsFeatures<'static>,
+        avk::PhysicalDeviceHostQueryResetFeatures<'static>,
+        avk::PhysicalDeviceTimelineSemaphoreFeatures<'static>,
+        avk::PhysicalDeviceBufferDeviceAddressFeatures<'static>,
+        avk::PhysicalDeviceVulkanMemoryModelFeatures<'static>,
     );
     panic!(
         "query chained an unexpected feature structure {}",
@@ -263,6 +295,40 @@ unsafe extern "system" fn fake_get_physical_device_properties2(
             copy_keeping_next(next, &dev.maintenance10);
         } else if ty == avk::PhysicalDeviceAccelerationStructurePropertiesKHR::STRUCTURE_TYPE {
             copy_keeping_next(next, &dev.acceleration_structure);
+        } else if ty == avk::PhysicalDeviceSubgroupProperties::STRUCTURE_TYPE {
+            // mapple: a 1.1 device's own structures answer what its 1.1/1.2 ones would.
+            let v = &dev.v11_props;
+            let s = avk::PhysicalDeviceSubgroupProperties {
+                subgroup_size: v.subgroup_size,
+                supported_stages: v.subgroup_supported_stages,
+                supported_operations: v.subgroup_supported_operations,
+                quad_operations_in_all_stages: v.subgroup_quad_operations_in_all_stages,
+                ..Default::default()
+            };
+            copy_keeping_next(next, &s);
+        } else if ty == avk::PhysicalDeviceMaintenance3Properties::STRUCTURE_TYPE {
+            let m = avk::PhysicalDeviceMaintenance3Properties {
+                max_per_set_descriptors: dev.v11_props.max_per_set_descriptors,
+                max_memory_allocation_size: dev.v11_props.max_memory_allocation_size,
+                ..Default::default()
+            };
+            copy_keeping_next(next, &m);
+        } else if ty == avk::PhysicalDeviceDriverProperties::STRUCTURE_TYPE {
+            let d = avk::PhysicalDeviceDriverProperties {
+                driver_id: dev.v12_props.driver_id,
+                ..Default::default()
+            };
+            copy_keeping_next(next, &d);
+        } else if ty == avk::PhysicalDeviceFloatControlsProperties::STRUCTURE_TYPE {
+            let v = &dev.v12_props;
+            let f = avk::PhysicalDeviceFloatControlsProperties {
+                denorm_behavior_independence: v.denorm_behavior_independence,
+                rounding_mode_independence: v.rounding_mode_independence,
+                shader_signed_zero_inf_nan_preserve_float32: v
+                    .shader_signed_zero_inf_nan_preserve_float32,
+                ..Default::default()
+            };
+            copy_keeping_next(next, &f);
         }
         next = (*next).p_next;
     }
@@ -1287,4 +1353,154 @@ fn sampler_create_info_chains_reduction_only_when_needed() {
     assert!(components.b == avk::ComponentSwizzle::G);
     assert!(components.a == avk::ComponentSwizzle::B);
     assert_eq!(srgb, avk::FALSE);
+}
+
+// ---- mapple: the lower floor ----
+
+/// The PowerVR driver's extensions as a fake device lists them.
+fn pvr_extensions() -> Vec<&'static CStr> {
+    PVR_DEVICE_EXTENSIONS
+        .iter()
+        .map(|e| {
+            let owned = std::ffi::CString::new(*e).expect("name");
+            &*Box::leak(owned.into_boxed_c_str())
+        })
+        .collect()
+}
+
+/// A fake device with the limits a description needs to derive a device.
+fn derivable(api: ApiVersion) -> FakeDevice {
+    let mut dev = FakeDevice::new(api);
+    dev.all_features = true;
+    dev.props.limits.max_compute_work_group_invocations = 1024;
+    dev.props.limits.max_compute_work_group_size = [1024, 1024, 64];
+    dev.props.limits.max_compute_work_group_count = [65535; 3];
+    dev.props.limits.max_push_constants_size = 256;
+    dev.props.limits.max_bound_descriptor_sets = 8;
+    dev.props.limits.max_storage_buffer_range = u32::MAX;
+    dev.props.limits.max_uniform_buffer_range = 65536;
+    dev.props.limits.min_storage_buffer_offset_alignment = 16;
+    dev.props.limits.min_uniform_buffer_offset_alignment = 64;
+    dev.props.limits.max_compute_shared_memory_size = 32768;
+    dev.v11_props.subgroup_size = 32;
+    dev.v11_props.subgroup_supported_stages = avk::ShaderStageFlags::ALL;
+    dev.v11_props.subgroup_supported_operations = avk::SubgroupFeatureFlags::from_raw(0xff);
+    dev.v11_props.max_memory_allocation_size = 1 << 31;
+    dev.v12_props.driver_id = avk::DriverId::IMAGINATION_PROPRIETARY;
+    dev
+}
+
+/// Under `vk11` a Vulkan 1.1 device listing the PowerVR driver's extensions is read through its
+/// promoted structures, never `Vulkan11Features`/`Vulkan12Features` or their properties: its
+/// 1.1/1.2 features come from those structures and its extensions, it is described as 1.2 taking
+/// SPIR-V 1.4, and the description derives a device.
+#[test]
+fn a_1_1_device_is_read_through_its_promoted_extensions_under_the_lower_floor() {
+    let v11 = ApiVersion { major: 1, minor: 1 };
+    let mut dev = derivable(v11);
+    dev.extensions = pvr_extensions();
+    let d = dev.query_under(LowerFloor::Vk11).expect("query");
+    assert_eq!(d.api_version, ApiVersion::V1_2);
+    assert_eq!(d.spirv_version, crate::device::SpirvVersion::V1_4);
+    let chain = dev.feature_chain.borrow();
+    for core in [
+        avk::PhysicalDeviceVulkan11Features::STRUCTURE_TYPE,
+        avk::PhysicalDeviceVulkan12Features::STRUCTURE_TYPE,
+        avk::PhysicalDeviceVulkan13Features::STRUCTURE_TYPE,
+    ] {
+        assert!(!chain.contains(&core.as_raw()), "chained {}", core.as_raw());
+    }
+    assert!(chain.contains(&avk::PhysicalDeviceDescriptorIndexingFeatures::STRUCTURE_TYPE.as_raw()));
+    // VK_KHR_shader_atomic_int64 is not on the list: its structure is not chained.
+    assert!(!chain.contains(&avk::PhysicalDeviceShaderAtomicInt64Features::STRUCTURE_TYPE.as_raw()));
+    assert!(duplicates(&chain).is_empty());
+    let props = dev.property_chain.borrow();
+    assert!(!props.contains(&avk::PhysicalDeviceVulkan11Properties::STRUCTURE_TYPE.as_raw()));
+    assert!(!props.contains(&avk::PhysicalDeviceVulkan12Properties::STRUCTURE_TYPE.as_raw()));
+    for f in [
+        VkFeature::StorageBuffer16BitAccess,
+        VkFeature::ShaderDrawParameters,
+        VkFeature::Multiview,
+        VkFeature::StorageBuffer8BitAccess,
+        VkFeature::ShaderInt8,
+        VkFeature::RuntimeDescriptorArray,
+        VkFeature::ScalarBlockLayout,
+        VkFeature::BufferDeviceAddress,
+        VkFeature::VulkanMemoryModel,
+        VkFeature::SamplerMirrorClampToEdge,
+        VkFeature::DrawIndirectCount,
+        VkFeature::Synchronization2,
+        VkFeature::RobustImageAccess,
+    ] {
+        assert!(d.features.contains(&f), "{f:?} missing");
+    }
+    for f in [
+        VkFeature::ShaderBufferInt64Atomics,
+        VkFeature::ShaderOutputLayer,
+        VkFeature::SamplerFilterMinmax,
+        VkFeature::ShaderDemoteToHelperInvocation,
+        VkFeature::ShaderTerminateInvocation,
+        VkFeature::ShaderZeroInitializeWorkgroupMemory,
+        VkFeature::SubgroupSizeControl,
+        VkFeature::Maintenance4,
+    ] {
+        assert!(!d.features.contains(&f), "{f:?} present");
+    }
+    assert_eq!(d.subgroup.size, 32);
+    assert_eq!(d.allocation.max_memory_allocation_size, 1 << 31);
+    assert_eq!(d.driver_id, Some(vk::DriverId::IMAGINATION_PROPRIETARY));
+    let device = Device::from_queries(d, DevicePolicy::RESIDENT_TABLES).expect("derives");
+    assert_eq!(
+        device.profile().spirv_version(),
+        crate::device::SpirvVersion::V1_4
+    );
+}
+
+/// Without the lower floor, or without `VK_KHR_spirv_1_4`, a 1.1 device is refused as upstream
+/// refuses it, before any feature query.
+#[test]
+fn a_1_1_device_is_refused_off_the_lower_floor_or_without_spirv_1_4() {
+    let refused = Err(Unsupported::needs(
+        Feature::VulkanVersion,
+        Capability::ApiVersion(ApiVersion::V1_2),
+    )
+    .into());
+    let v11 = ApiVersion { major: 1, minor: 1 };
+    let mut dev = derivable(v11);
+    dev.extensions = pvr_extensions();
+    assert_eq!(dev.query_under(LowerFloor::Off), refused);
+    dev.extensions.retain(|e| *e != c"VK_KHR_spirv_1_4");
+    assert_eq!(dev.query_under(LowerFloor::Vk11), refused);
+    assert!(dev.feature_chain.borrow().is_empty());
+}
+
+/// Under `vk11-force` a newer device is read as the PowerVR driver: version 1.1.170 and its
+/// extensions filtered to the driver's, through the promoted path. Under `vk11` a 1.2 device is
+/// read as upstream reads it.
+#[test]
+fn the_forced_floor_reads_any_device_as_the_powervr_driver() {
+    let mut dev = derivable(ApiVersion::V1_3);
+    dev.extensions = EVERY_EXTENSION.to_vec();
+    dev.extensions.extend(pvr_extensions());
+    let d = dev.query_under(LowerFloor::Vk11Force).expect("query");
+    assert_eq!(d.api_version, ApiVersion::V1_2);
+    assert_eq!(d.spirv_version, crate::device::SpirvVersion::V1_4);
+    assert!(d.extensions.contains(&VkExtension::KhrPushDescriptor));
+    assert!(!d.extensions.contains(&VkExtension::ExtRobustness2));
+    assert!(!d.features.contains(&VkFeature::NullDescriptor));
+    assert!(!dev
+        .feature_chain
+        .borrow()
+        .contains(&avk::PhysicalDeviceVulkan13Features::STRUCTURE_TYPE.as_raw()));
+    assert_eq!(PVR_API_VERSION, avk::make_api_version(0, 1, 1, 170));
+
+    let dev = {
+        let mut d = derivable(ApiVersion::V1_3);
+        d.extensions = EVERY_EXTENSION.to_vec();
+        d
+    };
+    let lower = dev.query_under(LowerFloor::Vk11).expect("query");
+    let upstream = dev.query_under(LowerFloor::Off).expect("query");
+    assert_eq!(lower, upstream);
+    assert_eq!(upstream.spirv_version, crate::device::SpirvVersion::V1_5);
 }

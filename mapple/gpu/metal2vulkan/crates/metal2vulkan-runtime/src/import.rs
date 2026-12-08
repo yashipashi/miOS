@@ -33,6 +33,9 @@ use std::sync::OnceLock;
 /// No Metal counterpart: the handle an import takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ImportHandle {
+    /// A native Android hardware buffer, borrowed for
+    /// [`Device::import_android_hardware_buffer`], whose dedicated image import retains it.
+    AndroidHardwareBuffer,
     /// A Linux dma-buf by its fd (`Device::import_dma_buf`, on Unix).
     DmaBuf,
     /// Several Linux dma-bufs by their fds, behind one buffer (`Device::import_dma_bufs`, on
@@ -48,6 +51,9 @@ pub enum ImportHandle {
 impl ImportHandle {
     fn vk(self) -> vk::ExternalMemoryHandleTypeFlags {
         match self {
+            ImportHandle::AndroidHardwareBuffer => {
+                vk::ExternalMemoryHandleTypeFlags::ANDROID_HARDWARE_BUFFER_ANDROID
+            }
             ImportHandle::DmaBuf | ImportHandle::DmaBufs => {
                 vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT
             }
@@ -59,6 +65,9 @@ impl ImportHandle {
 
 /// What the device imports, read once as it is made.
 pub(crate) struct Imports {
+    /// The native-image import extension, where enabled.
+    pub(crate) android_buffer:
+        Option<ash::android::external_memory_android_hardware_buffer::Device>,
     /// `VK_EXT_external_memory_host` and the device's `minImportedHostPointerAlignment`, where
     /// the extension is enabled and the device's buffers import host memory.
     pub(crate) host: Option<(ash::ext::external_memory_host::Device, u64)>,
@@ -128,6 +137,12 @@ impl Imports {
             .filter(|(_, kind)| kind.property_flags.contains(COHERENT))
             .fold(0, |bits, (index, _)| bits | 1 << index);
         Imports {
+            android_buffer: enabled(ash::android::external_memory_android_hardware_buffer::NAME)
+                .then(|| {
+                    ash::android::external_memory_android_hardware_buffer::Device::new(
+                        instance, device,
+                    )
+                }),
             host,
             #[cfg(unix)]
             dma_buf,
@@ -141,9 +156,9 @@ impl Imports {
     /// was made with it (`space`, its `sparseAddressSpaceSize`, is `Some` where
     /// [`binds_dma_bufs`] held) and its granule holds ([`Sparse::new`]).
     #[cfg(unix)]
-    pub(crate) fn with_sparse(self, device: &ash::Device, space: Option<u64>) -> Imports {
+    pub(crate) fn with_sparse(self, device: &ash::Device, no_maintenance4: bool, space: Option<u64>) -> Imports {
         let sparse = (space.filter(|_| self.dma_buf.is_some()))
-            .and_then(|space| Sparse::new(device, self.coherent, space));
+            .and_then(|space| Sparse::new(device, self.coherent, space, no_maintenance4));
         Imports { sparse, ..self }
     }
 
@@ -242,12 +257,12 @@ impl Sparse {
     /// type for a chunk of this one. Its granule is that buffer's alignment, in which Vulkan binds
     /// a sparse buffer's memory (`VUID-VkSparseMemoryBind-resourceOffset-09491`), rounded up to
     /// the host's page. `None` elsewhere.
-    fn new(device: &ash::Device, coherent: u32, space: u64) -> Option<Sparse> {
+    fn new(device: &ash::Device, coherent: u32, space: u64, no_maintenance4: bool) -> Option<Sparse> {
         // SAFETY: `sysconf` reads a constant of the host.
         let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
         let handle = ImportHandle::DmaBufs.vk();
-        let plain = requirements(device, crate::memory::GRANULE, handle, false);
-        let sparse = requirements(device, crate::memory::GRANULE, handle, true);
+        let plain = requirements(device, crate::memory::GRANULE, handle, false, no_maintenance4).ok()?;
+        let sparse = requirements(device, crate::memory::GRANULE, handle, true, no_maintenance4).ok()?;
         Some(Sparse {
             granule: granule(&plain, &sparse, coherent, page)?,
             space,
@@ -358,7 +373,7 @@ impl Sparse {
             .values(&values);
         // SAFETY: the timeline is live, and the bind that signals `value` was submitted. A lost
         // device fails the wait, and then nothing is pending.
-        let _ = unsafe { device.wait_semaphores(&info, u64::MAX) };
+        let _ = unsafe { crate::pvr_floor::wait_semaphores(device, &info, u64::MAX) };
     }
 }
 
@@ -387,7 +402,8 @@ fn requirements(
     len: u64,
     handle: vk::ExternalMemoryHandleTypeFlags,
     sparse: bool,
-) -> vk::MemoryRequirements {
+    no_maintenance4: bool,
+) -> Result<vk::MemoryRequirements, Error> {
     let flags = match sparse {
         true => vk::BufferCreateFlags::SPARSE_BINDING,
         false => vk::BufferCreateFlags::empty(),
@@ -399,12 +415,7 @@ fn requirements(
         .usage(floor::BUFFER_USAGE)
         .sharing_mode(vk::SharingMode::EXCLUSIVE)
         .push_next(&mut external);
-    let of = vk::DeviceBufferMemoryRequirements::default().create_info(&buffer);
-    let mut needs = vk::MemoryRequirements2::default();
-    // SAFETY: the device is live and the create info valid: its buffers import `handle`, and a
-    // sparse one is asked only of a device made with `sparseBinding` ([`binds_dma_bufs`]).
-    unsafe { device.get_device_buffer_memory_requirements(&of, &mut needs) };
-    needs.memory_requirements
+    memory::buffer_requirements(device, &buffer, no_maintenance4)
 }
 
 /// The flags both rules ask of an import's memory type.
@@ -476,6 +487,33 @@ impl Device {
         len: u64,
         release: Option<Box<dyn FnOnce() + Send>>,
     ) -> Result<(Block, u32), Error> {
+        self.import_dma_buf_as(fd, len, release, false)
+    }
+
+    /// mapple: [`Device::import_dma_buf`] for a consumer that announces every change of the
+    /// dma-buf's bytes from outside the runtime ([`Block::host_writes_done`]): the host's writes
+    /// through its own mapping, another process's and another API's. A texture over it in an image
+    /// of its own is then copied in once after each such announcement or runtime write, as over an
+    /// exported block (`crate::over::ExportedOvers`), rather than at every submission. A change
+    /// left unannounced is not seen by such a texture until the next announced one.
+    #[cfg(unix)]
+    pub fn import_dma_buf_announced(
+        &self,
+        fd: std::os::fd::OwnedFd,
+        len: u64,
+        release: Option<Box<dyn FnOnce() + Send>>,
+    ) -> Result<(Block, u32), Error> {
+        self.import_dma_buf_as(fd, len, release, true)
+    }
+
+    #[cfg(unix)]
+    fn import_dma_buf_as(
+        &self,
+        fd: std::os::fd::OwnedFd,
+        len: u64,
+        release: Option<Box<dyn FnOnce() + Send>>,
+        announced: bool,
+    ) -> Result<(Block, u32), Error> {
         use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
         let core = self.core();
         let handle = ImportHandle::DmaBuf;
@@ -490,7 +528,7 @@ impl Device {
         // SAFETY: the extensions are enabled; `fd` is open, and the query takes no ownership.
         unsafe { fds.get_memory_fd_properties(handle.vk(), fd.as_raw_fd(), &mut properties) }
             .map_err(Error::vulkan("vkGetMemoryFdPropertiesKHR"))?;
-        let needs = memory::import_requirements(core, len, handle.vk());
+        let needs = memory::import_requirements(core, len, handle.vk())?;
         let offered = properties.memory_type_bits;
         let index = dma_buf_type(offered, needs.memory_type_bits, core.imports.coherent).ok_or(
             Error::Limit(Limit::ImportType {
@@ -518,7 +556,10 @@ impl Device {
             memory_type: index,
         };
         match unsafe { memory::import(core, &info, handle.vk(), None, own) } {
-            Ok(memory) => Ok((claim(core, memory, release), index)),
+            Ok(mut memory) => {
+                memory.announced = announced;
+                Ok((claim(core, memory, release), index))
+            }
             Err(ImportFailed::Before(error)) => {
                 // Nothing was imported, so the fd is still ours: closed, where it is still the
                 // dma-buf.
@@ -834,7 +875,7 @@ impl Device {
         }
         .result()
         .map_err(Error::vulkan("vkGetMemoryHostPointerPropertiesEXT"))?;
-        let needs = memory::import_requirements(core, len, handle.vk());
+        let needs = memory::import_requirements(core, len, handle.vk())?;
         let offered = properties.memory_type_bits;
         let index = host_type(offered, needs.memory_type_bits, core.imports.coherent).ok_or(
             Error::Limit(Limit::ImportType {
@@ -902,7 +943,7 @@ pub(crate) fn surface_import(
     // SAFETY: the extensions are enabled; `fd` is open, and the query takes no ownership.
     unsafe { fds.get_memory_fd_properties(handle.vk(), fd.as_raw_fd(), &mut properties) }
         .map_err(Error::vulkan("vkGetMemoryFdPropertiesKHR"))?;
-    let needs = memory::import_requirements(core, len, handle.vk());
+    let needs = memory::import_requirements(core, len, handle.vk())?;
     let takes = properties.memory_type_bits & needs.memory_type_bits;
     if takes & (1 << index) == 0 || needs.size > len {
         return Err(Error::Limit(Limit::ExportType {

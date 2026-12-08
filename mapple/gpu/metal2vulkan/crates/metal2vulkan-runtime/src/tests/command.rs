@@ -691,6 +691,7 @@ pub(crate) mod on_device {
             committed("enqueue", held.enqueue());
             committed("add_completed_handler", held.add_completed_handler(|_| {}));
             committed("add_scheduled_handler", held.add_scheduled_handler(|_| {}));
+            committed("schedule_native_presentation", held.schedule_native_presentation());
             committed(
                 "encode_signal_event",
                 held.encode_signal_event(event.as_event(), 2),

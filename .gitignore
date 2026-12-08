@@ -1,0 +1,18 @@
+# build output and local state: never committed
+/out/
+/evidence/
+/stock/
+/.toolchains/
+/external/
+__pycache__/
+*.o
+*.d
+*.dylib
+*.a
+target/
+.DS_Store
+build/mapple/tools/devonn-session/run/
+kernel/mediatek/common/gpu/pvr/host/out-*/
+mapple/gpu/android-compat/build/
+mapple/gpu/android-compat/build-ios/
+mapple/userland/tools/gpuboot/out/

@@ -29,10 +29,13 @@ fn stand_in(
     diagnostic: &str,
 ) -> PathBuf {
     let path = dir.join(name);
+    // BSD pgrep excludes its ancestors unless -a is given; the validator
+    // is checking its own parent. On Linux -a changes the output instead.
+    let ancestors = if cfg!(target_os = "macos") { "-a " } else { "" };
     let script = format!(
         "#!/bin/sh\n\
          if [ \"$1\" = --version ]; then echo '{version}'; exit 0; fi\n\
-         if pgrep -f -- '--l3-stage engine' | grep -qx \"$PPID\"; then\n\
+         if pgrep {ancestors}-f -- '--l3-stage engine' | grep -qx \"$PPID\"; then\n\
          echo \"$PPID: --l3-stage engine\" >> '{calls}'\n\
          else\n\
          echo \"$PPID: not the L3 stage\" >> '{calls}'\n\

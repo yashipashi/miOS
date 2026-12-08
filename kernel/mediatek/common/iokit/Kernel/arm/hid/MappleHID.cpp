@@ -31,6 +31,8 @@
 #include "MappleHIDTouch.h"
 
 extern "C" uint64_t mach_absolute_time(void);
+extern "C" bool mapple_fb_display_on(void);
+extern "C" void mt6781_cpufreq_ui_activity(void);   /* osfmk/arm64: UI boost (MT6855: mt6855_cpufreq.c) */
 
 /* One open client: the user client and its event callback. */
 class IOHIDEventServiceClient : public OSObject {
@@ -404,6 +406,7 @@ MappleHIDTouch::start(IOService *provider)
 	if (getMetaClass() == MappleHIDTouch::metaClass && backend == 0) {
 		return false;
 	}
+	fDetectionMode = -1;
 	fLock = IOLockAlloc();
 	if (!fLock || !IOHIDEventService::start(provider)) {
 		return false;
@@ -434,6 +437,20 @@ MappleHIDTouch::start(IOService *provider)
 	return true;
 }
 
+IOReturn
+MappleHIDTouch::setProperties(OSObject *properties)
+{
+	OSDictionary *settings = OSDynamicCast(OSDictionary, properties);
+	if (settings && supportsWakeTap()) {
+		OSNumber *mode = OSDynamicCast(OSNumber, settings->getObject("TouchDetectionMode"));
+		if (mode) {
+			__atomic_store_n(&fDetectionMode, (SInt32)mode->unsigned32BitValue(), __ATOMIC_RELEASE);
+			setProperty("TouchDetectionMode", mode);
+		}
+	}
+	return IOHIDEventService::setProperties(properties);
+}
+
 void
 MappleHIDTouch::touch(int finger, bool down, int x, int y)
 {
@@ -443,6 +460,9 @@ MappleHIDTouch::touch(int finger, bool down, int x, int y)
 
 	if (finger < 0 || finger >= MAPPLE_TOUCH_FINGERS) {
 		return;
+	}
+	if (down) {
+		mt6781_cpufreq_ui_activity();   /* the clusters ramp while a finger is down */
 	}
 	int maxX = 1079, maxY = 2399;
 	if (fLb.w != 0) {
@@ -479,6 +499,7 @@ MappleHIDTouch::touch(int finger, bool down, int x, int y)
 		return;
 	}
 	collection->setIntegerValue(kIOHIDEventFieldDigitizerCollection, TRUE);
+	collection->setIntegerValue(kIOHIDEventFieldDigitizerIsDisplayIntegrated, TRUE);
 
 	UInt32 cmask = 0;
 	for (int i = 0; i < MAPPLE_TOUCH_FINGERS; i++) {
@@ -503,8 +524,25 @@ MappleHIDTouch::touch(int finger, bool down, int x, int y)
 			}
 			if (!was && down) {
 				mask |= kIOHIDDigitizerEventIdentity;
+				if (supportsWakeTap() && !mapple_fb_display_on()) {
+					SInt32 mode = __atomic_load_n(&fDetectionMode, __ATOMIC_ACQUIRE);
+					/* backboardd handles the Tap bit on the new contact.
+					 * 0xff explicitly suppresses touch detection. */
+					fWakeContact[i] = mode == -1 || (mode & 0xff) == 0xfe;
+					fWakeX[i] = x;
+					fWakeY[i] = y;
+					clock_interval_to_deadline(500, kMillisecondScale, &fWakeUntil[i]);
+				}
 			}
 		}
+		if (i == finger && fWakeContact[i]) {
+			int dx = x - fWakeX[i], dy = y - fWakeY[i];
+			if (now > fWakeUntil[i] || (down && (dx < -48 || dx > 48 || dy < -48 || dy > 48)))
+				fWakeContact[i] = false;
+			if (fWakeContact[i]) mask |= kIOHIDDigitizerEventTap;
+			if (!down) fWakeContact[i] = false;
+		}
+		child->setIntegerValue(kIOHIDEventFieldDigitizerIsDisplayIntegrated, TRUE);
 		child->setIntegerValue(kIOHIDEventFieldDigitizerIndex, i);
 		child->setIntegerValue(kIOHIDEventFieldDigitizerIdentity, i + 2);
 		child->setIntegerValue(kIOHIDEventFieldDigitizerTouch, d);
@@ -555,4 +593,64 @@ mapple_hid_touch(int finger, int down, int x, int y)
 	if (gMappleTouch) {
 		gMappleTouch->touch(finger, down != 0, x, y);
 	}
+}
+
+/* A single wake-only regression gesture on the same path as ICNL9922.
+ * The USB console already controls the handset. Avoid producing a tap
+ * on an awake lock screen or replacing a physical contact. */
+bool
+MappleHIDTouch::testWakeTap(void)
+{
+	if (!supportsWakeTap() || mapple_fb_display_on()) return false;
+	IOLockLock(fLock);
+	bool busy = false;
+	for (unsigned i = 0; i < MAPPLE_TOUCH_FINGERS; ++i) busy |= fDown[i];
+	IOLockUnlock(fLock);
+	if (busy) return false;
+	touch(0, true, 540, 1200);
+	IOSleep(60);
+	touch(0, false, 540, 1200);
+	return true;
+}
+
+extern "C" bool mapple_hid_test_wake_tap(void);
+extern "C" bool mapple_hid_test_wake_tap(void)
+{
+	return gMappleTouch && gMappleTouch->testWakeTap();
+}
+
+/* Bounded console gesture for repeatable display/GPU measurements. Use the
+ * actual digitizer event path, only while awake and without a physical contact. */
+bool MappleHIDTouch::testSwipe(int x0, int y0, int x1, int y1, unsigned milliseconds)
+{
+	if (!mapple_fb_display_on() || x0 < 0 || x0 > 1079 || x1 < 0 || x1 > 1079 ||
+	    y0 < 0 || y0 > 2399 || y1 < 0 || y1 > 2399 || milliseconds < 40 || milliseconds > 1000) return false;
+	IOLockLock(fLock);
+	bool busy = false;
+	for (unsigned i = 0; i < MAPPLE_TOUCH_FINGERS; ++i) busy |= fDown[i];
+	IOLockUnlock(fLock);
+	if (busy) return false;
+	const unsigned steps = milliseconds / 16;
+	const unsigned contact = MAPPLE_TOUCH_FINGERS - 1;
+	int x = x0, y = y0;
+	touch(contact, true, x, y);
+	for (unsigned i = 1; i <= steps; ++i) {
+		IOSleep(milliseconds / steps);
+		IOLockLock(fLock);
+		for (unsigned finger = 0; finger < MAPPLE_TOUCH_FINGERS; ++finger)
+			if (finger != contact) busy |= fDown[finger];
+		IOLockUnlock(fLock);
+		if (busy) break;
+		x = x0 + (x1 - x0) * (int)i / (int)steps;
+		y = y0 + (y1 - y0) * (int)i / (int)steps;
+		touch(contact, true, x, y);
+	}
+	touch(contact, false, x, y);
+	return !busy;
+}
+
+extern "C" bool mapple_hid_test_swipe(int x0, int y0, int x1, int y1, unsigned milliseconds);
+extern "C" bool mapple_hid_test_swipe(int x0, int y0, int x1, int y1, unsigned milliseconds)
+{
+	return gMappleTouch && gMappleTouch->testSwipe(x0, y0, x1, y1, milliseconds);
 }

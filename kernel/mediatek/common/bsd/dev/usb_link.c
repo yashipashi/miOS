@@ -11,6 +11,15 @@
  * Boot-arg mp_usblink: 0 (default) off, 1 probe, 2 probe then panic with the
  * summary (the panic screen keeps it visible), 3 probe then start the
  * "Mapple link" (step 2, below).
+ *
+ * Other SoCs: /chosen's mapple-usb (mkadt.py, from the SoC file's USB) names
+ * the controller, PHY and clock gate block instead. The MT6855 (devonn) has
+ * the same MediaTek MUSB at 0x11210000 ("mediatek,mt6855-usb20", stock DT
+ * usb0@11210000: SPI 0x180, 16 endpoints) and a T-PHY v2 u2 port at
+ * 0x11e40000 (u2 registers at +0x300, as here); its clocks are pericfg_ao
+ * (0x11036000) gates, and LK's fastboot ran on it. An ADT that names another
+ * SoC (mapple-toprgu) but no mapple-usb keeps the link off, so MT6781's
+ * addresses are only ever touched on an MT6781 ADT.
  */
 #if defined(ARM64_BOARD_CONFIG_MT6781)
 #include <sys/param.h>
@@ -31,11 +40,13 @@
 #include <sys/stat.h>
 #include <miscfs/devfs/devfs.h>
 #include <sys/conf.h>
+#include <pexpert/device_tree.h>
 
 extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);  /* not exported to the BSD layer */
 void usblink_probe(void);
 static void usblink_start(vm_offset_t tphy, vm_offset_t musb);
 
+/* MT6781 defaults (no /chosen mapple-usb): usb0 gate status words in infracfg_ao */
 #define INFRA_AO_PA     0x10001000u
 #define INFRA_CG_STA0   0x90
 #define INFRA_CG_STA1   0x94
@@ -76,13 +87,39 @@ usblink_probe(void)
 		return;
 	}
 
-	vm_offset_t infra = ml_io_map(INFRA_AO_PA, 0x1000);
-	uint32_t cg0 = rd32(infra, INFRA_CG_STA0), cg1 = rd32(infra, INFRA_CG_STA1);
-	uint32_t cg2 = rd32(infra, INFRA_CG_STA2), cg3 = rd32(infra, INFRA_CG_STA3);
-	printf("USB: infra cg sta 0x%08x 0x%08x 0x%08x 0x%08x (bit set = gated)\n", cg0, cg1, cg2, cg3);
+	/* The blocks: /chosen mapple-usb (u64 MUSB, T-PHY u2 port, clock gate block; u32 x 4 gate status offsets) */
+	uint64_t musb_pa = MUSB_PA, tphy_pa = TPHY_PA, cg_pa = INFRA_AO_PA;
+	uint32_t cg_off[4] = { INFRA_CG_STA0, INFRA_CG_STA1, INFRA_CG_STA2, INFRA_CG_STA3 };
+	DTEntry chosen;
+	void const *prop = NULL;
+	unsigned int psz = 0;
+	bool have_chosen = SecureDTLookupEntry(NULL, "/chosen", &chosen) == kSuccess;
+	if (have_chosen && SecureDTGetProperty(chosen, "mapple-usb", &prop, &psz) == kSuccess &&
+	    psz == 3 * sizeof(uint64_t) + 4 * sizeof(uint32_t)) {
+		uint64_t pa[3];
+		memcpy(pa, prop, sizeof(pa));
+		memcpy(cg_off, (const uint8_t *)prop + sizeof(pa), sizeof(cg_off));
+		musb_pa = pa[0];
+		tphy_pa = pa[1];
+		cg_pa = pa[2];
+	} else if (have_chosen && SecureDTGetProperty(chosen, "mapple-toprgu", &prop, &psz) == kSuccess) {
+		/* not an MT6781 ADT, and nothing says where this SoC's USB is: never guess MT6781's addresses */
+		printf("USB: this SoC's ADT has no /chosen mapple-usb: the link stays off\n");
+		return;
+	}
+	for (unsigned i = 0; i < 4; i++) {
+		cg_off[i] &= 0xffc;
+	}
+	printf("USB: musb 0x%llx, t-phy u2 0x%llx, clock gates 0x%llx\n", musb_pa, tphy_pa + U2PORT, cg_pa);
+
+	vm_offset_t infra = ml_io_map((vm_offset_t)cg_pa, 0x1000);
+	uint32_t cg0 = rd32(infra, cg_off[0]), cg1 = rd32(infra, cg_off[1]);
+	uint32_t cg2 = rd32(infra, cg_off[2]), cg3 = rd32(infra, cg_off[3]);
+	printf("USB: cg sta +0x%x 0x%08x +0x%x 0x%08x +0x%x 0x%08x +0x%x 0x%08x (bit set = gated)\n",
+	    cg_off[0], cg0, cg_off[1], cg1, cg_off[2], cg2, cg_off[3], cg3);
 
 	printf("USB: reading T-PHY u2 port...\n");
-	vm_offset_t tphy = ml_io_map(TPHY_PA, 0x1000) + U2PORT;
+	vm_offset_t tphy = ml_io_map((vm_offset_t)tphy_pa, 0x1000) + U2PORT;
 	uint32_t acr0 = rd32(tphy, U3P_USBPHYACR0), acr6 = rd32(tphy, U3P_USBPHYACR6);
 	uint32_t acr4 = rd32(tphy, U3P_U2PHYACR4), dtm0 = rd32(tphy, U3P_U2PHYDTM0);
 	uint32_t dtm1 = rd32(tphy, U3P_U2PHYDTM1);
@@ -90,7 +127,7 @@ usblink_probe(void)
 	    acr0, acr6, acr4, dtm0, dtm1);
 
 	printf("USB: reading MUSB...\n");
-	vm_offset_t musb = ml_io_map(MUSB_PA, 0x1000);
+	vm_offset_t musb = ml_io_map((vm_offset_t)musb_pa, 0x1000);
 	uint8_t faddr = rd8(musb, MUSB_FADDR), power = rd8(musb, MUSB_POWER);
 	uint8_t devctl = rd8(musb, MUSB_DEVCTL), intrusbe = rd8(musb, MUSB_INTRUSBE);
 	uint16_t txe = rd16(musb, MUSB_INTRTXE), rxe = rd16(musb, MUSB_INTRRXE);
@@ -252,13 +289,18 @@ extern uint32_t mapple_log_copy(uint64_t *pos, char *out, uint32_t max);   /* bs
 extern uint64_t mapple_log_position(void);
 extern kern_return_t kernel_thread_start(thread_continue_t, void *, thread_t *);
 extern int mtk_pwrap_read(uint32_t addr, uint32_t *value);               /* iokit/Kernel/arm/MTKPwrap.cpp */
+extern int mtk_spmi_read(uint32_t sid, uint32_t addr, uint8_t *value);   /* iokit/Kernel/arm/MTKSpmi.cpp */
+extern int mtk_spmi_ready(void);
 extern int mapple_i2c_xfer(uint8_t addr, const uint8_t *wbuf, uint32_t wlen, uint8_t *rbuf, uint32_t rlen); /* MTKIO.cpp */
 extern int mapple_i2c_xfer_bus(uint32_t bus, uint8_t addr, const uint8_t *wbuf, uint32_t wlen, uint8_t *rbuf, uint32_t rlen);
 extern void bq27z561_link(const char *args, char *out, size_t outLen);   /* iokit/Kernel/arm/BQ27Z561Battery.cpp */
 extern void mt6631_wifi_link(const char *args, char *out, size_t outLen);      /* bsd/dev/mt6631_wifi.c */
 extern void mtk_bt_link(const char *args, char *out, size_t outLen);           /* bsd/dev/mtk_bt.c */
 extern void mtk_torch_link(const char *args, char *out, size_t outLen);        /* bsd/dev/mtk_torch.c */
+extern void mt6855_md_link(const char *args, char *out, size_t outLen);        /* bsd/dev/mt6855_ccci.c */
 extern void mtk_cam_link(const char *args, char *out, size_t outLen);          /* bsd/dev/mtk_cam.c */
+extern bool mapple_hid_test_wake_tap(void);
+extern bool mapple_hid_test_swipe(int x0, int y0, int x1, int y1, unsigned milliseconds);
 extern void mapple_touch_link(char *out, size_t len);                           /* iokit/Kernel/arm/hid/ILI7807S.cpp */
 extern void mapple_gpu_link(const char *args, char *out, size_t outLen);       /* iokit/Kernel/arm/MappleGPU.cpp */
 extern void mt6781_cpufreq_link(const char *args, char *out, size_t outLen);   /* osfmk/arm64/mt6781_cpufreq.c */
@@ -1561,12 +1603,14 @@ vl_mappled_out(uint8_t *out, uint32_t max)
  *   poke PA VALUE     write one 32-bit word, then read it back
  *   rewind [BYTES]    resend the log from BYTES back (default: whole ring)
  *   pmic ADDR [N]     read N (max 32) 16-bit PMIC registers through pwrap (read only)
+ *   spmi SID ADDR [N] read N (max 64) 8-bit registers of SPMI slave SID (MT6855; read only)
  *   i2c DEV REG N     read N (max 64) bytes from 16-bit register REG of I2C0 device DEV
  *   i2cw DEV REG B..  write bytes (max 6) to register REG of I2C0 device DEV
  *   i2c8 BUS DEV REG N     read N (max 64) bytes from 8-bit register REG of device DEV on I2C bus BUS
  *   i2c8w BUS DEV REG B..  write bytes (max 7) to 8-bit register REG of device DEV on I2C bus BUS
  *   bat [poll|lpm on|off]  battery (BQ27Z561Battery.cpp): gauge, charger registers, Low Power Mode
  *   wifi [status|detect|on|wmt|fw|cap|off]  CONNSYS (mt6631_wifi.c): state (read only), A-die detection, power on with RAM patches / off
+ *   md [status|tags|tag NAME|dt PATH]  the modem as LK left it (mt6855_ccci.c, mp_md=1; read only)
  *   torch [status|on|off]  the flash LED (mtk_torch.c, mp_torch_steps=1 for on): Android's 50 mA, 30 s at most
  *   touch                  the touch chip's counters since boot and its INT line now (ILI7807S.cpp; read only)
  *   bt [status|on|up]  Bluetooth (mtk_bt.c, after wifi wmt): state (read only), function on + HCI probe, bridge to bluetoothd
@@ -1671,6 +1715,23 @@ vl_command(void)
 			vl_reply(" %04x", val);
 		}
 		vl_reply("\n");
+	} else if (IS("spmi") && vl_arg(&rest, &a) && vl_arg(&rest, &v)) {
+		uint64_t n = 1;
+		(void)vl_arg(&rest, &n);
+		n = MIN(MAX(n, 1ull), 64ull);
+		for (uint64_t i = 0; i < n; i++) {
+			uint8_t val = 0;
+			int err = mtk_spmi_ready() ? mtk_spmi_read((uint32_t)a, (uint32_t)(v + i), &val) : -1;
+			if (err) {
+				vl_reply("%sspmi %llu 0x%04llx: error %d\n", i ? "\n" : "", a, v + i, err);
+				break;
+			}
+			if (i % 16 == 0) {
+				vl_reply("%sspmi %llu 0x%04llx:", i ? "\n" : "", a, v + i);
+			}
+			vl_reply(" %02x", val);
+		}
+		vl_reply("\n");
 	} else if ((IS("i2c") || IS("i2cw")) && vl_arg(&rest, &a) && vl_arg(&rest, &v)) {
 		bool wr = len == 4;
 		uint8_t w[8] = { (uint8_t)(v >> 8), (uint8_t)v }, r[8];
@@ -1729,6 +1790,10 @@ vl_command(void)
 		static char wifi_reply[4000];
 		mt6631_wifi_link(rest, wifi_reply, sizeof(wifi_reply));
 		vl_reply("%s", wifi_reply);
+	} else if (IS("md")) {
+		static char md_reply[4000];
+		mt6855_md_link(rest, md_reply, sizeof(md_reply));
+		vl_reply("%s", md_reply);
 	} else if (IS("torch")) {
 		static char torch_reply[256];
 		mtk_torch_link(rest, torch_reply, sizeof(torch_reply));
@@ -1737,6 +1802,19 @@ vl_command(void)
 		static char cam_reply[2048];
 		mtk_cam_link(rest, cam_reply, sizeof(cam_reply));
 		vl_reply("%s", cam_reply);
+	} else if (IS("touch") && !strcmp(rest, " wake-test")) {
+		vl_reply("%s\n", mapple_hid_test_wake_tap() ? "Wake tap delivered" : "Wake tap unavailable");
+	} else if (IS("touch") && !strncmp(rest, " swipe ", 7)) {
+		uint64_t x0, y0, x1, y1, ms;
+		rest += 6;
+		if (!vl_arg(&rest, &x0) || !vl_arg(&rest, &y0) || !vl_arg(&rest, &x1) ||
+		    !vl_arg(&rest, &y1) || !vl_arg(&rest, &ms) || x0 > 1079 || x1 > 1079 ||
+		    y0 > 2399 || y1 > 2399 || ms < 40 || ms > 1000) {
+			vl_reply("usage: touch swipe X0 Y0 X1 Y1 MS (panel coordinates, 40..1000 ms)\n");
+		} else {
+			vl_reply("%s\n", mapple_hid_test_swipe((int)x0, (int)y0, (int)x1, (int)y1, (unsigned)ms) ?
+			    "Touch gesture delivered" : "Touch gesture skipped or canceled (asleep or physical contact)");
+		}
 	} else if (IS("touch")) {
 		static char touch_reply[512];
 		mapple_touch_link(touch_reply, sizeof(touch_reply));
@@ -1805,7 +1883,7 @@ vl_command(void)
 			delay(5000);
 		}
 	} else if (IS("help")) {
-		vl_reply("ping | stat | peek PA [WORDS] | poke PA VALUE | pmic ADDR [N] | i2c DEV REG N | i2cw DEV REG B.. | i2c8[w] BUS DEV REG N|B.. | bat [poll|lpm on|off] | wifi [status|detect|on|wmt|fw|cap|off] | bt [status|on|up] | torch [status|on|off] | cam [status|power] | touch | cpu [status|gov on|off|set|max ll|big|cci MHz|fast on|off] | gpu [status|mfg|on|off|regs|freq [MHz]|selftest [fault]|probe|publish] | disp [regs|scanout on|off] | push SIZE MODE FNV PATH | pull PATH | run ARGS.. | mappled ps|kill ID|tests | rewind [BYTES] | console [on|off] | panic [TEXT] | reboot\n");
+		vl_reply("ping | stat | peek PA [WORDS] | poke PA VALUE | pmic ADDR [N] | i2c DEV REG N | i2cw DEV REG B.. | i2c8[w] BUS DEV REG N|B.. | bat [poll|lpm on|off] | wifi [status|detect|on|wmt|fw|cap|off] | bt [status|on|up] | torch [status|on|off] | md [status|tags|tag NAME|dt PATH] | cam [status|power] | touch | cpu [status|gov on|off|set|max ll|big|cci MHz|fast on|off] | gpu [status|mfg|on|off|regs|freq [MHz]|selftest [fault]|probe|publish] | disp [regs|scanout on|off] | push SIZE MODE FNV PATH | pull PATH | run ARGS.. | mappled ps|kill ID|tests | rewind [BYTES] | console [on|off] | panic [TEXT] | reboot\n");
 	} else {
 		vl_reply("unknown command: %s (try help)\n", c);
 	}

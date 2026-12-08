@@ -155,7 +155,23 @@
 #define f_flag fp_glob->fg_flag
 #define f_ops fp_glob->fg_ops
 
+/* Only the creating subsystem can recover this payload from a read descriptor.
+ * The file table reservation is resolved before this descriptor is returned. */
+struct pipe_oneshot_reservation {
+	proc_t proc;
+	struct fileproc *fp;
+	int fd;
+	struct pipe *reader;
+	const void *owner;
+	void *payload;
+	void (*retain)(void *);
+	void (*release)(void *);
+	int (*owner_ioctl)(void *, unsigned long, void *);
+	bool failed;
+};
+
 struct pipepair {
+	struct pipe_oneshot_reservation *pp_oneshot;
 	lck_mtx_t     pp_mtx;
 	struct pipe   pp_rpipe;
 	struct pipe   pp_wpipe;
@@ -378,6 +394,168 @@ expand_pipespace(struct pipe *p, int target_size)
 	return 0;
 }
 
+/* Connect both endpoints before either becomes visible, including the pipe's shared MAC label. */
+static void
+pipepair_connect(struct pipe *rpipe, struct pipe *wpipe)
+{
+	rpipe->pipe_peer = wpipe;
+	wpipe->pipe_peer = rpipe;
+
+#if CONFIG_MACF
+	/*
+	 * XXXXXXXX SHOULD NOT HOLD FILE_LOCK() XXXXXXXXXXXX
+	 *
+	 * struct pipe represents a pipe endpoint.  The MAC label is shared
+	 * between the connected endpoints.  As a result mac_pipe_label_init() and
+	 * mac_pipe_label_associate() should only be called on one of the endpoints
+	 * after they have been connected.
+	 */
+	mac_pipe_label_init(rpipe);
+	mac_pipe_label_associate(kauth_cred_get(), rpipe);
+	mac_pipe_set_label(wpipe, mac_pipe_label(rpipe));
+#endif
+}
+
+/* A read endpoint with a kernel-owned writer. Closing the writer makes the
+ * descriptor level-readable for every select, poll and kqueue waiter. */
+int
+pipe_oneshot_create(int *fd, struct pipe **signal_end)
+{
+	proc_t p = current_proc();
+	struct fileproc *fp;
+	struct pipe *reader, *writer;
+	int error = pipepair_alloc(&reader, &writer);
+	if (error) {
+		return error;
+	}
+	error = falloc(p, &fp, fd, vfs_context_current());
+	if (error) {
+		pipeclose(reader);
+		pipeclose(writer);
+		return error;
+	}
+	pipepair_connect(reader, writer);
+	fp->f_flag = FREAD;
+	fp->f_ops = &pipeops;
+	fp_set_data(fp, reader);
+	*signal_end = writer;
+	proc_fdlock_spin(p);
+	fp->fp_flags |= FP_CLOEXEC;
+	procfdtbl_releasefd(p, *fd, NULL);
+	fp_drop(p, *fd, fp, 1);
+	proc_fdunlock(p);
+	return 0;
+}
+
+int
+pipe_oneshot_reserve(const void *owner, void *payload, void (*retain)(void *),
+    void (*release)(void *), int (*owner_ioctl)(void *, unsigned long, void *),
+    int *fd, struct pipe_oneshot_reservation **out, struct pipe **signal_end)
+{
+	if (!owner || !payload || !retain || !release || !fd || !out || !signal_end) return EINVAL;
+	proc_t p = proc_self();
+	if (p == PROC_NULL) return ESRCH;
+	struct pipe_oneshot_reservation *r = kalloc_type(struct pipe_oneshot_reservation, Z_WAITOK | Z_ZERO);
+	if (!r) { proc_rele(p); return ENOMEM; }
+	struct pipe *reader, *writer;
+	int error = pipepair_alloc(&reader, &writer);
+	if (error) goto failed;
+	error = falloc(p, &r->fp, fd, vfs_context_current());
+	if (error) {
+		pipeclose(reader);
+		pipeclose(writer);
+		goto failed;
+	}
+	pipepair_connect(reader, writer);
+	r->reader = reader;
+	r->proc = p;
+	r->fd = *fd;
+	r->owner = owner;
+	r->retain = retain;
+	r->release = release;
+	r->owner_ioctl = owner_ioctl;
+	retain(payload);
+	r->payload = payload;
+	PIPE_PAIR(reader)->pp_oneshot = r;
+	r->fp->f_flag = FREAD;
+	r->fp->f_ops = &pipeops;
+	fp_set_data(r->fp, reader);
+	*out = r;
+	*signal_end = writer;
+	return 0;
+failed:
+	kfree_type(struct pipe_oneshot_reservation, r);
+	proc_rele(p);
+	return error;
+}
+
+void
+pipe_oneshot_publish(struct pipe_oneshot_reservation *r)
+{
+	proc_t p = r->proc;
+	struct fileproc *fp = r->fp;
+	int fd = r->fd;
+	r->proc = NULL;
+	r->fp = NULL;
+	proc_fdlock_spin(p);
+	fp->fp_flags |= FP_CLOEXEC;
+	procfdtbl_releasefd(p, fd, NULL);
+	fp_drop(p, fd, fp, 1);
+	proc_fdunlock(p);
+	proc_rele(p);
+}
+
+void
+pipe_oneshot_cancel(struct pipe_oneshot_reservation *r)
+{
+	proc_t p = r->proc;
+	struct pipe *reader = r->reader;
+	fp_free(p, r->fd, r->fp);
+	pipeclose(reader);
+	proc_rele(p);
+}
+
+int
+pipe_oneshot_acquire(const void *owner, int fd, void **out)
+{
+	if (!owner || !out) return EINVAL;
+	proc_t p = current_proc();
+	struct fileproc *fp;
+	int error = fp_get_ftype(p, fd, DTYPE_PIPE, EBADF, &fp);
+	if (error) return error;
+	error = EBADF;
+	if (fp->f_ops == &pipeops && (fp->f_flag & (FREAD | FWRITE)) == FREAD) {
+		struct pipe *reader = fp_get_data(fp);
+		struct pipepair *pair = PIPE_PAIR(reader);
+		struct pipe_oneshot_reservation *r = pair->pp_oneshot;
+		/* The fileproc iocount prevents the reader's final close here. */
+		if (reader == &pair->pp_rpipe && r && r->owner == owner) {
+			r->retain(r->payload);
+			*out = r->payload;
+			error = 0;
+		}
+	}
+	fp_drop(p, fd, fp, 0);
+	return error;
+}
+
+void
+pipe_oneshot_fail(struct pipe *writer)
+{
+	PIPE_LOCK(writer);
+	struct pipe_oneshot_reservation *r = PIPE_PAIR(writer)->pp_oneshot;
+	if (r) r->failed = true;
+	PIPE_UNLOCK(writer);
+	pipeclose(writer);
+}
+
+void
+pipe_oneshot_signal(struct pipe *signal_end)
+{
+	pipeclose(signal_end);
+}
+
+/* ARGSUSED */
 /*
  * The pipe system call for the DTYPE_PIPE type of pipes
  *
@@ -387,7 +565,6 @@ expand_pipespace(struct pipe *p, int target_size)
  *  FWRITE | fd1 | -->[struct wpipe] --X              /
  */
 
-/* ARGSUSED */
 int
 pipe(proc_t p, __unused struct pipe_args *uap, int32_t *retval)
 {
@@ -422,22 +599,7 @@ pipe(proc_t p, __unused struct pipe_args *uap, int32_t *retval)
 	wf->f_ops = &pipeops;
 	fp_set_data(wf, wpipe);
 
-	rpipe->pipe_peer = wpipe;
-	wpipe->pipe_peer = rpipe;
-
-#if CONFIG_MACF
-	/*
-	 * XXXXXXXX SHOULD NOT HOLD FILE_LOCK() XXXXXXXXXXXX
-	 *
-	 * struct pipe represents a pipe endpoint.  The MAC label is shared
-	 * between the connected endpoints.  As a result mac_pipe_label_init() and
-	 * mac_pipe_label_associate() should only be called on one of the endpoints
-	 * after they have been connected.
-	 */
-	mac_pipe_label_init(rpipe);
-	mac_pipe_label_associate(kauth_cred_get(), rpipe);
-	mac_pipe_set_label(wpipe, mac_pipe_label(rpipe));
-#endif
+	pipepair_connect(rpipe, wpipe);
 	proc_fdlock_spin(p);
 	procfdtbl_releasefd(p, retval[0], NULL);
 	procfdtbl_releasefd(p, retval[1], NULL);
@@ -1234,6 +1396,13 @@ pipe_ioctl(struct fileproc *fp, u_long cmd, caddr_t data,
 		PIPE_UNLOCK(mpipe);
 		return 0;
 	}
+	struct pipe_oneshot_reservation *r = PIPE_PAIR(mpipe)->pp_oneshot;
+	if (r && r->reader == mpipe && r->owner_ioctl) {
+		/* The ioctl fileproc keeps the reader and its binding alive. Driver
+		 * work may acquire another descriptor; never call it under PIPE_LOCK. */
+		PIPE_UNLOCK(mpipe);
+		return r->owner_ioctl(r->payload, cmd, data);
+	}
 	PIPE_UNLOCK(mpipe);
 	return ENOTTY;
 }
@@ -1383,9 +1552,19 @@ pipeclose(struct pipe *cpipe)
 	 * free resources
 	 */
 
+	struct pipepair *pair = PIPE_PAIR(cpipe);
+	struct pipe_oneshot_reservation *released = NULL;
+	if (cpipe == &pair->pp_rpipe) {
+		released = pair->pp_oneshot;
+		pair->pp_oneshot = NULL;
+	}
 	PIPE_UNLOCK(cpipe);
 
-	pipepair_destroy_pipe(PIPE_PAIR(cpipe), cpipe);
+	if (released) {
+		released->release(released->payload);
+		kfree_type(struct pipe_oneshot_reservation, released);
+	}
+	pipepair_destroy_pipe(pair, cpipe);
 }
 
 static int64_t
@@ -1473,6 +1652,11 @@ filt_piperead_common(struct knote *kn, struct kevent_qos_s *kev, struct pipe *rp
 	}
 	if (res && kev) {
 		knote_fill_kevent(kn, kev, data);
+		struct pipe_oneshot_reservation *r = PIPE_PAIR(rpipe)->pp_oneshot;
+		if (r && r->failed) {
+			kev->flags |= EV_ERROR;
+			kev->data = EIO;
+		}
 	}
 	return res;
 }

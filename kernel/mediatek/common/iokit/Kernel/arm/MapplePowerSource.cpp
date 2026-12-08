@@ -1,6 +1,6 @@
 /*
- * Built-in iOS battery service: the MT6358 fuel gauge (mp_gauge=1) polled every 30 seconds, or a static 100%, AC,
- * not charging.
+ * Built-in iOS battery service: the MT6358 fuel gauge (mp_gauge=1) or the devonn's MT6375 charger (mp_bat=1,
+ * bsd/dev/devonn_battery.c) polled every 30 seconds, or a static 100%, AC, not charging.
  */
 #if defined(ARM64_BOARD_CONFIG_MT6781)
 #include <device/device_types.h> /* io_buf_ptr_t for private OSKext headers */
@@ -16,6 +16,10 @@ extern "C" bool bq27z561_present(void);
 extern "C" bool mt6358_gauge_init(void);
 extern "C" bool mt6358_gauge_read(int32_t *percent_hundredths, int32_t *mv, int32_t *ma, bool *external,
     bool *current, int *status, int32_t *temp_decic, bool *temp);
+/* bsd/dev/devonn_battery.c: the MT6375 charger on I2C5 (mp_bat=), the same reading */
+extern "C" bool devonn_battery_init(void);
+extern "C" bool devonn_battery_read(int32_t *percent_hundredths, int32_t *mv, int32_t *ma, bool *external,
+    bool *current, int *status, int32_t *temp_decic, bool *temp);
 
 class MapplePowerSource : public IOPMPowerSource {
 	OSDeclareDefaultStructors(MapplePowerSource);
@@ -27,7 +31,7 @@ public:
 private:
 	IOWorkLoop *fLoop;
 	IOTimerEventSource *fTimer;
-	bool fTimerAdded, fRunning, fGauge;
+	bool fTimerAdded, fRunning, fGauge, fDevonn;
 	int fLastMode;
 	void putNumber(const char *key, UInt32 value);
 	void putBool(const char *key, bool value);
@@ -153,7 +157,7 @@ MapplePowerSource::publish(unsigned percent, unsigned mv, int ma, bool external,
 	int mode = measured ? 1 : 0;
 	if (mode != fLastMode) {
 		IOLog("BATTERY: %s, %u%% %umV external=%d charging=%d\n",
-		    !measured ? "static fallback" : "MT6358 fuel gauge",
+		    !measured ? "static fallback" : fDevonn ? "MT6375 charger" : "MT6358 fuel gauge",
 		    percent, mv, external, charging);
 		fLastMode = mode;
 	}
@@ -165,7 +169,8 @@ MapplePowerSource::poll(void)
 	int32_t hundredths, gmv, gma, decic;
 	bool gexternal, gcurrent, gtemp;
 	int status;
-	if (fGauge && mt6358_gauge_read(&hundredths, &gmv, &gma, &gexternal, &gcurrent, &status, &decic, &gtemp)) {
+	if ((fGauge && mt6358_gauge_read(&hundredths, &gmv, &gma, &gexternal, &gcurrent, &status, &decic, &gtemp)) ||
+	    (fDevonn && devonn_battery_read(&hundredths, &gmv, &gma, &gexternal, &gcurrent, &status, &decic, &gtemp))) {
 		/* status as Linux numbers it: 1 charging, 4 full */
 		publish((unsigned)(hundredths + 50) / 100, (unsigned)gmv, gma, gexternal, gexternal, status == 1, status == 4,
 		    true, gcurrent, decic * 10, gtemp);
@@ -195,17 +200,18 @@ MapplePowerSource::start(IOService *provider)
 		return false;
 	}
 	fGauge = mt6358_gauge_init();
+	fDevonn = !fGauge && devonn_battery_init();
 	/* Publish a complete source BEFORE registerService wakes powerd. */
 	poll();
-	if (fGauge) {
+	if (fGauge || fDevonn) {
 		fLoop = IOWorkLoop::workLoop();
 		fTimer = IOTimerEventSource::timerEventSource(this, &MapplePowerSource::timerFired);
 		if (fLoop && fTimer && fLoop->addEventSource(fTimer) == kIOReturnSuccess) {
 			fTimerAdded = true;
 			fRunning = true;
-			fTimer->setTimeoutMS(30000);
+			fTimer->setTimeoutMS(fDevonn ? 5000 : 30000);   /* I2C5 may come up after this service */
 		} else {
-			fGauge = false;
+			fGauge = fDevonn = false;
 			poll();
 			IOLog("BATTERY: timer unavailable; static fallback\n");
 		}

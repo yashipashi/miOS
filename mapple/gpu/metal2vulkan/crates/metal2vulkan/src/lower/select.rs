@@ -1818,6 +1818,8 @@ fn finish(
 /// Whether fact `f` names state of a bound texture or sampler the identity domains do not source
 /// yet: anything but a texture's presence, its format's missing alpha and its border texels,
 /// which its resource ID holds.
+/// `AnisotropicSampler` is a binding restriction: the default variant accepts the
+/// isotropic state its word identifies; an anisotropic identity variant is refused.
 fn identity_unsourced(f: &RuntimeFact) -> bool {
     matches!(
         f,
@@ -1845,7 +1847,6 @@ fn identity_unsourced(f: &RuntimeFact) -> bool {
             | RuntimeFact::HeapCrossClassNeutral { .. }
             | RuntimeFact::HeapResidency { .. }
             | RuntimeFact::HeapStorageReads { .. }
-            | RuntimeFact::AnisotropicSampler { .. }
             | RuntimeFact::StorageTextureIntegerChannels { .. }
             | RuntimeFact::TexelBufferParts { .. }
     )
@@ -1963,7 +1964,6 @@ fn identity_refusal(plan: &Plan) -> Option<String> {
         crate::memory::handles::Lookup::Element
             | crate::memory::handles::Lookup::Flagged {
                 class: false,
-                red_blue: false,
                 unreadable: false,
                 ..
             }
@@ -2029,7 +2029,7 @@ fn identity_refusal(plan: &Plan) -> Option<String> {
             ));
         }
     }
-    if plan.descriptors.descriptors() != 0 {
+    if plan.descriptors.descriptors() != u64::from(plan.descriptors.input_attachments) {
         return Some("a resource bound through a descriptor".to_owned());
     }
     None

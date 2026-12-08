@@ -121,8 +121,7 @@ impl Done {
         loop {
             // SAFETY: the progress semaphore is the device's, live while the core is.
             match unsafe {
-                core.device
-                    .wait_semaphores(&wait, LOSS_POLL.as_nanos() as u64)
+                crate::pvr_floor::wait_semaphores(&core.device, &wait, LOSS_POLL.as_nanos() as u64)
             } {
                 Ok(()) => return Ok(()),
                 // A lost device's pending batches never signal: the work side ends them.
@@ -813,7 +812,7 @@ pub(crate) fn run(core: Arc<Core>) {
             .values(&values);
         // SAFETY: every semaphore is a timeline semaphore of the device, live while the state
         // holds its event or the core lives.
-        let result = unsafe { device.wait_semaphores(&wait, u64::MAX) };
+        let result = unsafe { crate::pvr_floor::wait_semaphores(device, &wait, u64::MAX) };
         state = done.lock();
         state.waiting = Waiting::Not;
         match result {
@@ -852,7 +851,7 @@ impl Core {
             nanos(deadline.saturating_duration_since(Instant::now()))
         });
         // SAFETY: the progress semaphore is the device's.
-        let result = unsafe { self.device.wait_semaphores(&wait, nanos) };
+        let result = unsafe { crate::pvr_floor::wait_semaphores(&self.device, &wait, nanos) };
         result != Err(vk::Result::TIMEOUT)
     }
 }

@@ -50,10 +50,8 @@ print(ident['OS']['Info']['Path'], ident['Cryptex1,SystemOS']['Info']['Path'],
 EOF
 )
 echo "OS $os_dmg, SystemOS $sys_dmg, AppOS $app_dmg"
-for f in "$os_dmg" "$sys_dmg" "$app_dmg"; do
-	echo "extracting $f"
-	unzip -q -o "$ipsw" "$f" -d "$work"
-done
+# One image at a time (extract, attach, copy, detach, delete): the Mac needs room for one of them, not all three.
+extract() { echo "extracting $1"; unzip -q -o "$ipsw" "$1" -d "$work"; }
 
 # Attach read-only at a fixed mount point; cryptexes are raw APFS (no UDIF).
 attach() {	# image mountpoint [raw]
@@ -68,9 +66,6 @@ attach() {	# image mountpoint [raw]
 	fi
 	attached+=("$dev")
 }
-attach "$work/$os_dmg" "$work/os"
-attach "$work/$sys_dmg" "$work/sysos" raw
-attach "$work/$app_dmg" "$work/appos" raw
 
 # Blank sparse raw image -> HFS+ (case-sensitive, journaled), mounted with owners.
 mkfile -n "$size" "$out"
@@ -89,9 +84,20 @@ copy() {
 	mkdir -p "$2"
 	"$RSYNC" -aH --numeric-ids "$1/" "$2/"
 }
+detach_last() {
+	local n=$((${#attached[@]} - 1))
+	hdiutil detach -force "${attached[$n]}" >/dev/null
+	unset "attached[$n]"
+}
+extract "$os_dmg"; attach "$work/$os_dmg" "$work/os"
 copy "$work/os" "$work/root"
+detach_last; rm -f "$work/$os_dmg"
+extract "$sys_dmg"; attach "$work/$sys_dmg" "$work/sysos" raw
 copy "$work/sysos" "$work/root/private/preboot/Cryptexes/OS"
+detach_last; rm -f "$work/$sys_dmg"
+extract "$app_dmg"; attach "$work/$app_dmg" "$work/appos" raw
 copy "$work/appos" "$work/root/private/preboot/Cryptexes/App"
+detach_last; rm -f "$work/$app_dmg"
 
 # Shared cache where dyld looks at ignition level 1: hard links, no extra space.
 dsc=private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld
@@ -117,11 +123,13 @@ done
 db="$work/root/private/var/db"
 install -d -o 272 -g 272 -m 0751 "$db/diagnostics"
 install -d -o 272 -g 272 -m 0755 "$db/uuidtext" "$db/diagnostics/timesync"
-for d in diagnostics uuidtext diagnostics/timesync; do
+for d in diagnostics uuidtext diagnostics/timesync ../preferences/Logging; do
 	: > "$db/$d/.migrated"
 	chown 272:272 "$db/$d/.migrated"
 	chmod 0644 "$db/$d/.migrated"
 done
+# ../preferences/Logging (_os_trace_prefsdir_path): without its marker logd asks logd_helper to migrate it with a
+# synchronous XPC call that never returns (devonn, 24 Nov 2026), and every process's first os_log waits on logd.
 
 # Plain-plist system keybag for the built-in AppleKeyStore (no passcode).
 install -d -m 0700 -o 0 -g 0 "$work/root/private/var/keybags"
@@ -133,6 +141,9 @@ chown 0:0 "$kb"
 chmod 0600 "$kb"
 
 [[ -z $extra ]] || "$RSYNC" -a --chown=0:0 "$extra/" "$work/root/"
+if [[ $device == devonn ]]; then
+	python3 "$here/stage-devonn-radio.py" "$ipsw" "$work/root"
+fi
 python3 "$here/root-tweaks.py" "$work/root" $device
 if [[ -x $work/root/usr/libexec/mappled ]]; then
 	p=$work/root/System/Library/xpc/launchd.plist

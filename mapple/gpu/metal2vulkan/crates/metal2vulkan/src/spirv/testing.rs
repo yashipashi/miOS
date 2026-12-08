@@ -26,9 +26,9 @@ use crate::device::{Device, DeviceDescription, DevicePolicy};
 use crate::pipeline::sym::Symbol;
 #[cfg(test)]
 use crate::spirv::ir::TypedModule;
-use crate::spirv::serialize::RelocatableModule;
 #[cfg(test)]
-use crate::spirv::serialize::{relocate, serialize};
+use crate::spirv::serialize::relocate;
+use crate::spirv::serialize::RelocatableModule;
 
 /// A `spirv-val --target-env` value. Every profile emits SPIR-V 1.5, which both accept.
 #[non_exhaustive]
@@ -37,6 +37,9 @@ pub enum TargetEnv {
     Vulkan1_2,
     Vulkan1_3,
     Vulkan1_4,
+    /// mapple: a Vulkan 1.1 device with `VK_KHR_spirv_1_4`, for a profile of
+    /// `SpirvVersion::V1_4`.
+    Vulkan1_1Spv1_4,
 }
 
 impl TargetEnv {
@@ -46,6 +49,7 @@ impl TargetEnv {
             TargetEnv::Vulkan1_2 => "vulkan1.2",
             TargetEnv::Vulkan1_3 => "vulkan1.3",
             TargetEnv::Vulkan1_4 => "vulkan1.4",
+            TargetEnv::Vulkan1_1Spv1_4 => "vulkan1.1spv1.4",
         }
     }
 
@@ -176,7 +180,8 @@ pub fn check_valid(m: TypedModule, profile: &DeviceProfile) -> Result<Vec<u32>, 
     let mut meter = Meter::new(&Budget::default());
     crate::spirv::verify::check(&m, profile, &mut meter)
         .map_err(|e| format!("owned verifier: {e}"))?;
-    let r = serialize(m).map_err(|e| format!("serialize: {e}"))?;
+    let r = crate::spirv::serialize::serialize_for(m, profile.spirv_version())
+        .map_err(|e| format!("serialize: {e}"))?;
     let words = relocate(&r, &link_dense(&r)).map_err(|e| format!("relocate: {e}"))?;
     check_words_valid(&words, &r.requirements, profile)?;
     Ok(words)

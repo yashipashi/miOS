@@ -58,6 +58,34 @@ fn usages(list: &[FormatUsage]) -> BTreeSet<FormatUsage> {
 
 const SAMPLED: vk::FormatFeatureFlags = vk::FormatFeatureFlags::SAMPLED_IMAGE;
 
+#[test]
+fn identity_storage_aliases_require_the_matching_shader_conversion() {
+    use vk::Format as F;
+    let storage = SAMPLED | vk::FormatFeatureFlags::STORAGE_IMAGE;
+    let mut desc = floor_with(&[
+        (F::R8G8B8A8_UNORM, storage),
+        (F::B8G8R8A8_UNORM, SAMPLED),
+        (F::R8_UNORM, storage),
+    ]);
+    desc.features.insert(VkFeature::ShaderStorageImageReadWithoutFormat);
+    desc.features.insert(VkFeature::ShaderStorageImageWriteWithoutFormat);
+    let dev = device(desc.clone());
+    let profile = dev.profile();
+    assert_eq!(identity_storage_format(PixelFormat::BGRA8Unorm, profile), Some(F::R8G8B8A8_UNORM));
+    assert_eq!(identity_storage_format(PixelFormat::RGBA8Unorm, profile), Some(F::R8G8B8A8_UNORM));
+    // These require conversions beyond an exact red-blue exchange.
+    assert_eq!(identity_storage_format(PixelFormat::BGRA8UnormSRGB, profile), None);
+    assert_eq!(identity_storage_format(PixelFormat::A8Unorm, profile), None);
+    assert_eq!(identity_storage_format(PixelFormat::ARGB8Unorm, profile), None);
+    desc.formats.formats.insert(F::B8G8R8A8_UNORM, FormatProperties::from_legacy(
+        vk::FormatFeatureFlags::empty(), storage, vk::FormatFeatureFlags::empty()));
+    let bgra = desc.formats.formats.get_mut(&F::B8G8R8A8_UNORM).unwrap();
+    bgra.optimal_tiling |= vk::FormatFeatureFlags2::STORAGE_READ_WITHOUT_FORMAT
+        | vk::FormatFeatureFlags2::STORAGE_WRITE_WITHOUT_FORMAT;
+    let dev = device(desc);
+    assert_eq!(identity_storage_format(PixelFormat::BGRA8Unorm, dev.profile()), Some(F::B8G8R8A8_UNORM));
+}
+
 /// The Metal formats without a candidate, and why. Golden: a change is deliberate.
 #[test]
 fn refused_formats_are_exactly_the_documented_set() {

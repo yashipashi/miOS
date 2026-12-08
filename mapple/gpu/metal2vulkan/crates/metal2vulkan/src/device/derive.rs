@@ -96,7 +96,7 @@ impl Device {
         }
         crate::device::enables::check_invariants(&desc)?;
         identity_domains(&desc, &policy)?;
-        let profile = DeviceProfile::of(derive_fields(&desc, &policy));
+        let profile = DeviceProfile::of_version(derive_fields(&desc, &policy), desc.spirv_version);
         let metal = MetalDeviceProperties::derive(&profile, &desc.allocation);
         Ok(Device(Arc::new(DeviceInner {
             fingerprint: profile.fingerprint(),

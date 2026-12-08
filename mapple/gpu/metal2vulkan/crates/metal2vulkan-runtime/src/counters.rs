@@ -287,6 +287,8 @@ pub(crate) enum Metric {
     ExternalReleases,
     /// [`Metrics::d3d11_plane_submissions`].
     D3d11PlaneSubmissions,
+    /// Submissions acquiring and releasing Android hardware-buffer images.
+    AndroidBufferSubmissions,
     /// [`Metrics::surfaces_in_place`].
     SurfacesInPlace,
     /// [`Metrics::surfaces_copied`].
@@ -362,6 +364,7 @@ const METRIC_ORDER: [Metric; METRICS] = [
     Metric::ExternalAcquires,
     Metric::ExternalReleases,
     Metric::D3d11PlaneSubmissions,
+    Metric::AndroidBufferSubmissions,
     Metric::SurfacesInPlace,
     Metric::SurfacesCopied,
     Metric::ExportedBlocksAddressed,
@@ -436,6 +439,12 @@ pub(crate) enum Gauge {
     DescriptorSlots,
     /// [`Gauges::pipelines`].
     Pipelines,
+    /// [`Gauges::render_passes`].
+    RenderPasses,
+    /// [`Gauges::framebuffers`].
+    Framebuffers,
+    /// [`Gauges::input_descriptor_pools`].
+    InputDescriptorPools,
     /// [`Gauges::kernels`].
     Kernels,
     /// [`Gauges::kernel_variants`].
@@ -786,6 +795,7 @@ struct Atomics {
     external_acquires: AtomicU64,
     external_releases: AtomicU64,
     d3d11_plane_submissions: AtomicU64,
+    android_buffer_submissions: AtomicU64,
     surfaces_in_place: AtomicU64,
     surfaces_copied: AtomicU64,
     exported_blocks_addressed: AtomicU64,
@@ -816,6 +826,9 @@ struct Atomics {
     lod_clamp_variants: AtomicU64,
     level_elements: AtomicU64,
     pipelines: AtomicU64,
+    render_passes: AtomicU64,
+    framebuffers: AtomicU64,
+    input_descriptor_pools: AtomicU64,
     kernels: AtomicU64,
     kernel_variants: AtomicU64,
     kernel_entries: AtomicU64,
@@ -959,6 +972,7 @@ impl Counters {
             Metric::ExternalAcquires => &a.external_acquires,
             Metric::ExternalReleases => &a.external_releases,
             Metric::D3d11PlaneSubmissions => &a.d3d11_plane_submissions,
+            Metric::AndroidBufferSubmissions => &a.android_buffer_submissions,
             Metric::SurfacesInPlace => &a.surfaces_in_place,
             Metric::SurfacesCopied => &a.surfaces_copied,
             Metric::ExportedBlocksAddressed => &a.exported_blocks_addressed,
@@ -1616,6 +1630,9 @@ impl Counters {
             Gauge::LevelElements => &a.level_elements,
             Gauge::DescriptorSlots => &a.descriptor_slots,
             Gauge::Pipelines => &a.pipelines,
+            Gauge::RenderPasses => &a.render_passes,
+            Gauge::Framebuffers => &a.framebuffers,
+            Gauge::InputDescriptorPools => &a.input_descriptor_pools,
             Gauge::Kernels => &a.kernels,
             Gauge::KernelVariants => &a.kernel_variants,
             Gauge::KernelEntries => &a.kernel_entries,
@@ -1895,6 +1912,7 @@ impl Counters {
             external_acquires: a.external_acquires.load(Relaxed),
             external_releases: a.external_releases.load(Relaxed),
             d3d11_plane_submissions: a.d3d11_plane_submissions.load(Relaxed),
+            android_buffer_submissions: a.android_buffer_submissions.load(Relaxed),
             surfaces_in_place: a.surfaces_in_place.load(Relaxed),
             surfaces_copied: a.surfaces_copied.load(Relaxed),
             exported_blocks_addressed: a.exported_blocks_addressed.load(Relaxed),
@@ -1965,6 +1983,9 @@ impl Counters {
             lod_clamp_variants: a.lod_clamp_variants.load(Relaxed),
             level_elements: a.level_elements.load(Relaxed),
             pipelines: a.pipelines.load(Relaxed),
+            render_passes: a.render_passes.load(Relaxed),
+            framebuffers: a.framebuffers.load(Relaxed),
+            input_descriptor_pools: a.input_descriptor_pools.load(Relaxed),
             kernels: a.kernels.load(Relaxed),
             kernel_variants: a.kernel_variants.load(Relaxed),
             kernel_entries: a.kernel_entries.load(Relaxed),
@@ -2586,13 +2607,11 @@ pub struct Metrics {
     pub resolve_copies: u64,
     /// The bytes of those copies, which count in [`bytes_copied`](Self::bytes_copied) too.
     pub resolve_copy_bytes: u64,
-    /// Draws that read an attachment of their own pass through the attachment feedback loop, a
-    /// fragment function's colour read (`[[color(n)]]`) or a texture argument over the
-    /// attachment: each with the image in the feedback layout, after the barrier that moved it
-    /// there or the barrier an earlier draw owed it, counted in [`barriers`](Self::barriers). A
-    /// count, no bytes. Metal records no barrier for such a draw. On a device without the loop
-    /// such a draw reads the image's shadow instead, its copies in
-    /// [`attachment_read_copies`](Self::attachment_read_copies).
+    /// Draws that read their own pass's attachments directly: implicit color inputs through
+    /// native input attachments, or texture arguments through the attachment feedback loop.
+    /// A count, no bytes. Their ordering barriers count in [`barriers`](Self::barriers).
+    /// Only texture-argument reads require the feedback extension; without it those use
+    /// counted shadow copies in [`attachment_read_copies`](Self::attachment_read_copies).
     pub attachment_loop_reads: u64,
     /// Draws whose functions may read a texture beyond their slots (an argument buffer's
     /// texture, a resource ID) while a [`use_resource`](crate::RenderCommandEncoder::use_resource)
@@ -2819,6 +2838,10 @@ pub struct Metrics {
     /// [`runtime_command_buffers`](Self::runtime_command_buffers). No Metal counterpart: an
     /// IOSurface needs no hand-over between APIs.
     pub d3d11_plane_submissions: u64,
+    /// Submissions acquiring Android hardware-buffer images from the foreign queue family
+    /// before their work and releasing them afterward, counted once per submitted group.
+    /// No Metal counterpart: the native shared image is a consumer-provided import.
+    pub android_buffer_submissions: u64,
     /// Surfaces made in place
     /// ([`Device::new_exported_surface`](crate::Device::new_exported_surface),
     /// [`SurfaceForm::InPlace`](crate::SurfaceForm::InPlace)).
@@ -3121,6 +3144,12 @@ pub struct Gauges {
     pub level_elements: u64,
     /// `VkPipeline`s.
     pub pipelines: u64,
+    /// Live native render passes. Bounded caches may retain them after command completion.
+    pub render_passes: u64,
+    /// Live framebuffer instances, retained by a bounded cache or recorded command buffers.
+    pub framebuffers: u64,
+    /// Input descriptor pools in recorded work, queued for destruction, or idle for reuse (at most eight idle).
+    pub input_descriptor_pools: u64,
     /// Compiled kernels: each the translation of one compute pipeline content (its descriptor's
     /// kernel, constant values, linked functions and compile fields), with its shader modules and
     /// their `VkPipeline`s, shared by every state of that content. One lives while a state or

@@ -663,12 +663,18 @@ unsafe fn compile(core: &Core, request: &Request) -> Result<(Vec<u8>, u64), vk::
             return Err(result);
         }
     };
-    let mut required = (request.subgroup).map(|size| {
+    // mapple (P7): without subgroupSizeControl no size is pinned and no full subgroups required
+    let fixed = core.fallbacks.fixed_subgroup_size;
+    let mut required = (request.subgroup).filter(|_| !fixed).map(|size| {
         vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo::default()
             .required_subgroup_size(size)
     });
+    let flags = match fixed {
+        true => 0,
+        false => request.flags,
+    };
     let mut stage = vk::PipelineShaderStageCreateInfo::default()
-        .flags(vk::PipelineShaderStageCreateFlags::from_raw(request.flags))
+        .flags(vk::PipelineShaderStageCreateFlags::from_raw(flags))
         .stage(vk::ShaderStageFlags::COMPUTE)
         .module(module)
         .name(&request.entry);

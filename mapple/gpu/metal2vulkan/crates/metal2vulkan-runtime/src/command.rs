@@ -267,6 +267,7 @@ impl Pushed {
 /// What the GPU uses: the recorder, the segments, and the blocks kept until retirement.
 pub(crate) struct Gpu {
     pub(crate) recorder: Option<Recorder>,
+    pub(crate) native_presentation: bool,
     pub(crate) segments: Vec<Segment>,
     /// Each heap's block the commands use (`useHeap:`), once: a block released meanwhile is
     /// reused only after the command buffer retires.
@@ -293,6 +294,8 @@ pub(crate) struct Gpu {
     /// The occlusion queries of its render encoders' visibility results, from pools of its own,
     /// each given back to the device as it retires (`crate::visibility`).
     pub(crate) queries: Queries,
+    pub(crate) renderings: Vec<Arc<crate::render_pass::Framebuffer>>,
+    pub(crate) inputs: crate::input_sets::Sets,
 }
 
 impl Gpu {
@@ -313,6 +316,10 @@ impl Gpu {
     /// `vkQueueSubmit2`.
     pub(crate) fn presents(&self) -> bool {
         (self.segments.last()).is_some_and(|segment| !segment.binary.is_empty())
+    }
+
+    pub(crate) fn schedules_after_submit(&self) -> bool {
+        self.native_presentation || self.presents()
     }
 }
 
@@ -408,6 +415,7 @@ impl CommandBuffer {
                         device,
                         gpu: Gpu {
                             recorder: None,
+                            native_presentation: false,
                             segments: vec![Segment::default()],
                             blocks: Vec::new(),
                             kept,
@@ -417,6 +425,8 @@ impl CommandBuffer {
                             fences: Fences::default(),
                             executed: Vec::new(),
                             queries: Queries::default(),
+                            renderings: Vec::new(),
+                            inputs: crate::input_sets::Sets::default(),
                         },
                         handlers: Handlers {
                             scheduled: Vec::new(),
@@ -448,6 +458,18 @@ impl CommandBuffer {
 
     fn state(&self) -> MutexGuard<'_, CbState> {
         lock(&self.inner.state)
+    }
+
+    /// No Metal counterpart: the native display consumer presents outside Vulkan.
+    /// Delay `addScheduledHandler:` and `waitUntilScheduled` until this command
+    /// buffer's final native display write has reached the driver, so the consumer
+    /// can capture its submitted fence. Err: [`Refusal::Committed`];
+    /// [`Refusal::EncoderOpen`].
+    pub fn schedule_native_presentation(&self) -> Result<(), Error> {
+        self.building(|building| {
+            building.gpu.native_presentation = true;
+            Ok(())
+        })
     }
 
     /// Runs `f` on what is being recorded. Err: [`Refusal::Committed`];
@@ -931,6 +953,28 @@ impl CommandBuffer {
 }
 
 impl Building {
+    /// A native framebuffer input set retained by this recording.
+    pub(crate) fn input_set(
+        &mut self,
+        core: &Core,
+        views: &[(vk::ImageView, vk::ImageLayout)],
+    ) -> Result<vk::DescriptorSet, Error> {
+        self.gpu.inputs.take(core, views)
+    }
+    /// Begins a render pass and retains its framebuffer with this recording.
+    /// # Safety
+    /// The command records outside rendering and this recording retains the pass's textures.
+    pub(crate) unsafe fn begin_pass(
+        &mut self,
+        core: &Core,
+        pass: &crate::pass::Pass,
+        command: vk::CommandBuffer,
+        resumed: bool,
+    ) -> Result<(), Error> {
+        // SAFETY: the caller's contract.
+        unsafe { pass.begin(core, command, resumed, &mut self.gpu.renderings) }
+    }
+
     /// Err: [`Refusal::OtherDevice`] for another device's event.
     fn check(&self, event: &Event) -> Result<(), Error> {
         if event.inner().is_of(self.device.core()) {
@@ -1497,6 +1541,22 @@ impl Building {
         self.record_overs(copies)
     }
 
+    /// A pass's whole-image discard: omit only that image's incoming copy. It
+    /// still flushes overlapping aliases and follows a preceding signal edge.
+    pub(crate) fn discard_over(
+        &mut self,
+        texture: &Arc<crate::texture::TextureInner>,
+    ) -> Result<(), Error> {
+        if !self.copies_over() {
+            return Ok(());
+        }
+        if !self.last().signals.is_empty() {
+            self.split()?;
+        }
+        let copies = self.last().overs.discard(texture);
+        self.record_overs(copies)
+    }
+
     /// The copies a command that reaches `reached`, `unbound` where it reaches memory through an
     /// address outside its resources, needs first (`crate::over`), in the current segment, which
     /// the caller records ([`record_overs`](Self::record_overs)): a draw's, which ends its pass's
@@ -1769,7 +1829,7 @@ pub(crate) fn retire(
         // One with nothing for the GPU, as Metal reports it: its start and end equal, at its
         // queue's previous command buffer's end or its own kernel end, whichever is later.
         let gpu_times = gpu_times.or_else(|| {
-            (error.is_none() && gpu.is_empty()).then(|| {
+            (!core.fallbacks.untimed_queue && error.is_none() && gpu.is_empty()).then(|| {
                 let at = (inner.queue.last_end.load(Relaxed)).max(state.times.kernel_end);
                 (at, at)
             })
@@ -1800,6 +1860,9 @@ pub(crate) fn retire(
         fences,
         executed,
         queries,
+        renderings,
+        inputs,
+        native_presentation: _,
     } = gpu;
     if let Some(recorder) = recorder {
         core.recorders.give_back(core, recorder);
@@ -1807,6 +1870,8 @@ pub(crate) fn retire(
     ring.give_back(core);
     drop((segments, blocks, images, fences, executed));
     queries.give_back(core);
+    inputs.destroy(core);
+    drop(renderings);
     kept.clear();
     if let Some(pair) = stamps {
         times::reset(&core.device, pair.pool, pair.first, written);
@@ -1872,6 +1937,8 @@ impl Drop for CbInner {
                 mut kept,
                 ring,
                 queries,
+                inputs,
+                renderings,
                 ..
             } = gpu;
             if let Some(recorder) = recorder {
@@ -1882,6 +1949,8 @@ impl Drop for CbInner {
                 core.stamps.give_back(pair);
             }
             queries.give_back(core);
+            inputs.destroy(core);
+            drop(renderings);
             kept.clear();
             self.queue.release(kept);
         }

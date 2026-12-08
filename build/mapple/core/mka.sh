@@ -205,6 +205,9 @@ step_shim() {
 	local S=$OBJ/shim
 	rm -rf "$S"; mkdir -p "$S"
 	(cd "$TOP/mapple/loader/shim" && git ls-files -z -c -o --exclude-standard | rsync -a -0 --files-from=- ./ "$S/")
+	if [ "$TARGET_DEVICE" = devonn ]; then
+		cp "$TOP/kernel/mediatek/common/iokit/Kernel/arm/PVRGPUEBResources.h" "$S/"
+	fi
 	case $SOC_VENDOR in
 	# shellcheck disable=SC2046
 	mediatek) (cd "$S" && CHECK_ABS=$BM/tools/check-abs.py ./build-"$TARGET_DEVICE".sh $(release_flags) >/dev/null)
@@ -237,7 +240,7 @@ step_adt() {
 	need "$DEV/adt.py" "the device's device tree values"
 	# shellcheck disable=SC2046
 	D22AP_ADT=$OBJ/headers/d22ap.adt python3 "$BM/tools/mkadt.py" "$OUT/$TARGET_DEVICE.adt" --soc="$BM/tools/soc/$SOC.py" \
-		--device="$DEV/adt.py" $(conf adt "$DEV/device.conf") $resize
+		--device="$DEV/adt.py" $(conf adt "$DEV/device.conf") $resize --bootargs="$(conf adt_bootargs "$DEV/device.conf")"
 }
 
 step_payload() {

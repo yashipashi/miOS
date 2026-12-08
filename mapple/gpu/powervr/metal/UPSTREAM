@@ -1,0 +1,6 @@
+Native Metal frontend and C ABI from https://github.com/UniXNU/AdrenoMetal
+Revision: 7f93d4a52606cd210cb4a11946e26746e2f684ca
+MIT except NativeMetalCacheStore.rs (GPL-2.0-or-later OR LGPL-3.0-or-later); retained notices and bridge/licenses.
+Mapple integration targets PowerVR on iOS 16. The original Adreno kernel/plugin code is not included.
+Local changes: runtime API adaptation, dynamic base-class ABI check, standalone hardware-check build, in-memory runtime pipeline cache pending OEM cache reload qualification.
+Host unreadable-copy test reserves its source mapping to prevent address reuse by parallel tests.

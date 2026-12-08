@@ -42,6 +42,7 @@ osfmk/arm/arm_init.c	optional config_pmap_ppl
 osfmk/arm64/arm_vm_init.c	optional config_pmap_ppl
 osfmk/arm64/early_console.c	standard
 osfmk/arm64/mt6781_cpufreq.c	standard
+osfmk/arm64/mt6855_cpufreq.c	standard
 osfmk/arm64/mtk_gpu_probe.c	standard
 osfmk/arm64/mt6781_afe.c	standard
 osfmk/arm64/mt6781_scp.c	standard

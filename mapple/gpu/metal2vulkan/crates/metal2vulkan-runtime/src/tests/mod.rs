@@ -43,6 +43,7 @@ mod first_use_sites;
 mod float_depth;
 mod floor;
 mod function_tables;
+mod format_features;
 mod gpu_span;
 mod hazard;
 mod heap;

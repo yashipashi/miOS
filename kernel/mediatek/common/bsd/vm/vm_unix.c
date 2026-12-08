@@ -2082,6 +2082,148 @@ SYSCTL_INT(_vm, OID_AUTO, shared_region_persistence, CTLFLAG_RW | CTLFLAG_LOCKED
  * ENOMEM	shared region is empty
  * EFAULT	bad address for "start_address"
  */
+/*
+ * Open Mapple devonn: private one-word code patches in the stock telephony
+ * processes, applied when dyld asks for the shared region (as a debugger
+ * would set a breakpoint: verify, copy-on-write copy of the page, write,
+ * back to r-x). Nothing on disk changes. Boot-arg mp_abmfake=0 turns them off.
+ *
+ * capabilities::bb::abm::shouldBoot() (libBasebandCapabilities, iOS 16.7.x
+ * 20H392 iPhone10,3) returns 1, so ABM runs BBUpdater against a Qualcomm
+ * PBL that this MediaTek board does not have. Returning 0 takes ABM's
+ * "Faking bootup" path: it then waits for the baseband-alive message from
+ * MT6855Baseband and engages the QMI transport (MT6855VoiceQMUX).
+ */
+#include <sys/codesign.h>
+extern int cs_allow_invalid(struct proc *);
+extern kern_return_t vm_map_machine_attribute(vm_map_t, vm_map_offset_t, vm_map_offset_t,
+    vm_machine_attribute_t, vm_machine_attribute_val_t *);
+struct mapple_code_patch {
+	const char *proc;
+	const char *bootarg;    /* NULL: on with mp_abmfake; else its own boot-arg, default off */
+	bool main;              /* va is in the main executable (unslid base 0x100000000), else the shared cache */
+	uint64_t va;            /* unslid address of words[0] */
+	unsigned word, count;   /* patched words */
+	uint32_t replacement[2];
+	uint32_t words[10];
+};
+static const struct mapple_code_patch mapple_code_patches[] = {
+	{ "CommCenter", NULL, false, 0x1ae1df4a8ULL, 6, 1, { 0x52800000u },
+	  { 0xa9bf7bfd, 0x910003fd, 0xf019f5c8, 0xf9421908, 0xb100051f,
+	    0x54000081, 0x52800020, 0xa8c17bfd, 0xd65f03c0, 0xf019f5c0 } },
+	/* CommCenter 20H392: the baseband activation status SMS sending requires (an Apple
+	 * baseband keeps an Apple-signed activation ticket) -> return 1. mp_ccact=1. */
+	{ "CommCenter", "mp_ccact", true, 0x1007ebca8ULL, 0, 2, { 0x52800020u, 0xd65f03c0u },
+	  { 0xd10143ff, 0xa90257f6, 0xa9034ff4, 0xa9047bfd, 0x910103fd,
+	    0xaa0103f4, 0xaa0003f3, 0xb90017e1, 0xa9007fff, 0xf9404800 } },
+	/* CommCenter 20H392: the data-capability stub of the data personality (redfin 1156, "vf438")
+	 * answers "not data-capable" -> kDataNotSupported{ActivationStatus failed in DataSettings}. */
+	{ "CommCenter", "mp_ccact", true, 0x1003cb47cULL, 4, 1, { 0x52800020u },
+	  { 0xd65f03c0, 0xd65f03c0, 0xd65f03c0, 0xd65f03c0, 0x52800000,
+	    0xd65f03c0, 0xf9405400, 0xd65f03c0, 0x7100043f, 0x52801a08 } },
+};
+extern mach_vm_address_t mapple_task_main_header(task_t task);
+static int mapple_code_patch_on = -1;
+
+static void
+mapple_code_patch_apply(struct proc *p, uint64_t cache_start)
+{
+	if (mapple_code_patch_on < 0) {
+		int on = 1;
+		PE_parse_boot_argn("mp_abmfake", &on, sizeof(on));
+		mapple_code_patch_on = on != 0;
+	}
+	if (!mapple_code_patch_on || !cache_start) {
+		return;
+	}
+	uint8_t hdr[0x18];
+	uint64_t map0 = 0;
+	uint32_t moff;
+	bool header = false;
+	for (unsigned i = 0; i < sizeof(mapple_code_patches) / sizeof(mapple_code_patches[0]); i++) {
+		const struct mapple_code_patch *c = &mapple_code_patches[i];
+		if (strcmp(p->p_comm, c->proc) != 0) {
+			continue;
+		}
+		if (c->bootarg) {
+			int on = 0;
+			PE_parse_boot_argn(c->bootarg, &on, sizeof(on));
+			if (!on) {
+				continue;
+			}
+		}
+		if (!c->main && !header) {
+			if (copyin((user_addr_t)cache_start, hdr, sizeof(hdr)) || memcmp(hdr, "dyld_v1", 7) != 0) {
+				printf("MT6855 abm: %s[%d]: no shared cache header\n", p->p_comm, proc_getpid(p));
+				return;
+			}
+			memcpy(&moff, hdr + 0x10, sizeof(moff));
+			if (moff < 0x18 || moff > 0x1000 || copyin((user_addr_t)(cache_start + moff), &map0, sizeof(map0))) {
+				printf("MT6855 abm: %s[%d]: bad shared cache mappings\n", p->p_comm, proc_getpid(p));
+				return;
+			}
+			header = true;
+		}
+		uint64_t fn;
+		if (c->main) {
+			mach_vm_address_t mh = mapple_task_main_header(current_task());
+			if (!mh) {
+				continue;
+			}
+			fn = c->va - 0x100000000ULL + mh;
+		} else {
+			fn = c->va + (cache_start - map0);
+		}
+		uint64_t at = fn + 4 * c->word;
+		uint32_t w[10], back[2] = {0, 0};
+		if (copyin((user_addr_t)fn, w, sizeof(w))) {
+			printf("MT6855 abm: %s[%d]: cannot read 0x%llx\n", p->p_comm, proc_getpid(p), c->va);
+			continue;
+		}
+		bool same = true, done = true;
+		for (unsigned k = 0; k < 10; k++) {
+			bool patched = k >= c->word && k < c->word + c->count;
+			if (patched && w[k] != c->replacement[k - c->word]) {
+				done = false;
+			}
+			if (w[k] != c->words[k] && !(patched && w[k] == c->replacement[k - c->word])) {
+				same = false;
+			}
+		}
+		if (!same) {
+			printf("MT6855 abm: %s[%d]: code at 0x%llx differs from 20H392; not patched\n", p->p_comm, proc_getpid(p), c->va);
+			continue;
+		}
+		if (done) {
+			continue;
+		}
+		if (!cs_allow_invalid(p)) {
+			printf("MT6855 abm: %s[%d]: cs_allow_invalid refused\n", p->p_comm, proc_getpid(p));
+			continue;
+		}
+		vm_map_t map = current_map();
+		vm_map_offset_t mask = vm_map_page_mask(map);
+		vm_map_offset_t pg = at & ~mask, pend = pg + mask + 1;
+		kern_return_t kr = vm_map_protect(map, pg, pend, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY, FALSE);
+		int ce = -1;
+		if (kr == KERN_SUCCESS) {
+			ce = copyout(c->replacement, (user_addr_t)at, 4 * c->count);
+			kr = vm_map_protect(map, pg, pend, VM_PROT_READ | VM_PROT_EXECUTE, FALSE);
+			vm_machine_attribute_val_t v = MATTR_VAL_CACHE_SYNC;
+			(void)vm_map_machine_attribute(map, at, at + 4 * c->count, MATTR_CACHE, &v);
+		}
+		if (ce || kr != KERN_SUCCESS || copyin((user_addr_t)at, back, 4 * c->count) || back[0] != c->replacement[0] ||
+		    (c->count > 1 && back[1] != c->replacement[1])) {
+			printf("MT6855 abm: %s[%d]: patch at 0x%llx failed (write %d, protect %d, read 0x%08x)\n",
+			    p->p_comm, proc_getpid(p), c->va, ce, kr, back[0]);
+			continue;
+		}
+		printf("MT6855 abm: %s[%d]: %s 0x%llx word %u now 0x%08x%s\n", p->p_comm, proc_getpid(p),
+		    c->main ? "executable" : "shared cache", c->va, c->word, back[0],
+		    c->main ? " (CommCenter activation/data gate)" : " (fake baseband boot)");
+	}
+}
+
 int
 shared_region_check_np(
 	__unused struct proc                    *p,
@@ -2153,6 +2295,9 @@ shared_region_check_np(
 					error = copyout(&start_address,
 					    (user_addr_t) uap->start_address,
 					    sizeof(start_address));
+					if (error == 0) {
+						mapple_code_patch_apply(p, start_address);
+					}
 					if (error != 0) {
 						SHARED_REGION_TRACE_ERROR(
 							("shared_region: %p [%d(%s)] "

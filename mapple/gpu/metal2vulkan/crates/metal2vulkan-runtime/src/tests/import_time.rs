@@ -288,7 +288,7 @@ mod on_device {
         .expect("the pointer's query");
         times[0] = start.elapsed().as_nanos();
         let start = Instant::now();
-        let needs = import_requirements(core, len, handle);
+        let needs = import_requirements(core, len, handle).expect("dma-buf requirements");
         times[1] = start.elapsed().as_nanos();
         assert_ne!(
             properties.memory_type_bits & needs.memory_type_bits & (1 << index),

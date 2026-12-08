@@ -309,6 +309,7 @@ impl Grants {
 pub(crate) struct Arrays {
     /// The empty layout of set 0, which no pipeline reads.
     empty: vk::DescriptorSetLayout,
+    pub(crate) input_count: u32,
     /// Set 1's layout.
     layout: vk::DescriptorSetLayout,
     /// The pool of the one set, which destroying it frees.
@@ -340,10 +341,11 @@ impl Arrays {
         device: &ash::Device,
         counters: &Counters,
         seconds: bool,
+        input_count: u32,
     ) -> Result<Arrays, Error> {
         let mut made = Made::default();
         // SAFETY: the caller's contract; what was made is destroyed where a later step fails.
-        let arrays = unsafe { made.make(device, counters, seconds) };
+        let arrays = unsafe { made.make(device, counters, seconds, input_count) };
         if arrays.is_err() {
             // SAFETY: nothing else holds what was made.
             unsafe { made.destroy(device, counters) };
@@ -512,7 +514,7 @@ impl Arrays {
         // SAFETY: the caller's contract; the bindings are update-after-bind and
         // update-unused-while-pending, so elements of other owners may be written meanwhile, and
         // a null buffer view is a null descriptor under `nullDescriptor`.
-        unsafe { device.update_descriptor_sets(&writes, &[]) };
+        unsafe { crate::pvr_floor::update_descriptor_sets(device, &writes) };
     }
 
     /// Writes the second element of the texture of `owner` at `index` with `view`, its view of its
@@ -617,7 +619,7 @@ impl Arrays {
         // SAFETY: the caller's contract; the bindings are update-after-bind and
         // update-unused-while-pending, so elements of other owners may be written meanwhile, and
         // a null image view is a null descriptor under `nullDescriptor`.
-        unsafe { device.update_descriptor_sets(&writes[..count], &[]) };
+        unsafe { crate::pvr_floor::update_descriptor_sets(device, &writes[..count]) };
     }
 
     /// Writes texture `index`'s second element, the sampled-texture array's at `index` plus
@@ -645,7 +647,7 @@ impl Arrays {
         // SAFETY: the caller's contract; the binding is update-after-bind and
         // update-unused-while-pending, the element is the index's owner's alone, and a null image
         // view is a null descriptor under `nullDescriptor`.
-        unsafe { device.update_descriptor_sets(&[write], &[]) };
+        unsafe { crate::pvr_floor::update_descriptor_sets(device, &[write]) };
     }
 
     /// Places a sampler state or a constexpr sampler at `index` ([`Grants::place`]) and writes its
@@ -884,7 +886,7 @@ impl Arrays {
         // SAFETY: the caller's contract; the binding is update-after-bind and
         // update-unused-while-pending, so elements of other owners may be written meanwhile, and
         // a null image view is a null descriptor under `nullDescriptor`.
-        unsafe { device.update_descriptor_sets(&[write], &[]) };
+        unsafe { crate::pvr_floor::update_descriptor_sets(device, &[write]) };
     }
 
     /// Writes elements at `index` of the sampler arrays, each `(array, sampler)`, the array 0
@@ -937,7 +939,7 @@ impl Arrays {
             .collect();
         // SAFETY: the caller's contract; the bindings are update-after-bind and
         // update-unused-while-pending, so elements of other owners may be written meanwhile.
-        unsafe { device.update_descriptor_sets(&writes, &[]) };
+        unsafe { crate::pvr_floor::update_descriptor_sets(device, &writes) };
     }
 
     /// Destroys set 1.
@@ -977,9 +979,19 @@ impl Made {
         device: &ash::Device,
         counters: &Counters,
         seconds: bool,
+        input_count: u32,
     ) -> Result<Arrays, Error> {
         let sampled = sampled_images(seconds);
-        let empty = vk::DescriptorSetLayoutCreateInfo::default();
+        let bindings: Vec<_> = (0..input_count)
+            .map(|binding| {
+                vk::DescriptorSetLayoutBinding::default()
+                    .binding(binding)
+                    .descriptor_type(vk::DescriptorType::INPUT_ATTACHMENT)
+                    .descriptor_count(1)
+                    .stage_flags(vk::ShaderStageFlags::FRAGMENT)
+            })
+            .collect();
+        let empty = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
         // SAFETY: the device is live.
         unsafe { supported(device, &empty, 0) }?;
         // SAFETY: the device is live.
@@ -1058,6 +1070,7 @@ impl Made {
         unsafe { fill(device, set, sampled, plain, compare) };
         Ok(Arrays {
             empty,
+            input_count,
             layout,
             pool,
             set,
@@ -1237,7 +1250,7 @@ unsafe fn fill(
     ];
     // SAFETY: the caller's contract; a null image or buffer view is a null descriptor under
     // `nullDescriptor`, and each sampler is the device's.
-    unsafe { device.update_descriptor_sets(&writes, &[]) };
+    unsafe { crate::pvr_floor::update_descriptor_sets(device, &writes) };
 }
 
 /// The write of `views` into texel-buffer `binding` of `set`, from its first element.

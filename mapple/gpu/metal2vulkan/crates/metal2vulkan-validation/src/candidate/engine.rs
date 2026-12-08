@@ -1532,7 +1532,6 @@ pub fn execute_prepared(
         )
         .into());
     }
-    super::validate_host()?;
     let PreparedCase {
         device, checked, ..
     } = prepared;
@@ -1545,6 +1544,8 @@ pub fn execute_prepared(
         metal_environment_id,
         ORACLE_ABI,
     )?;
+    // Device-free evidence refusals precede the host/platform check as they do device opens.
+    super::validate_host()?;
     // The device half runs in a device worker: a driver fault ends the worker, and comes back as
     // `ExecutorError::DeviceCrash`, never as this process's death.
     let restricted_to = super::requested_restriction();

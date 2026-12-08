@@ -9,6 +9,7 @@
 #![warn(missing_docs)]
 
 mod alias;
+mod android_buffer;
 mod arena;
 mod arrays;
 mod blit;
@@ -34,11 +35,13 @@ mod fault;
 mod fence;
 mod fill;
 pub mod floor;
+pub mod pvr_floor;  // mapple: the Vulkan 1.1 lower floor (PowerVR)
 mod function_table;
 mod hazard;
 mod host_bytes;
 mod import;
 mod indirect;
+mod input_sets;
 mod instance;
 mod kept;
 mod kernel_map;
@@ -55,6 +58,7 @@ mod reaper;
 mod record;
 mod render;
 mod render_encoder;
+mod render_pass;
 mod ring;
 mod sampler;
 mod shadow;
@@ -72,6 +76,7 @@ mod visibility;
 pub use arrays::{IndexClass, IndexGrant, ResourceId};
 pub use blit::{BlitCommandEncoder, BlitOption, BufferLayout, TexturePlace};
 pub use block::Block;
+pub use over::exported_reasons;  // mapple diagnostics
 pub use buffer::{Buffer, MAX_BUFFER_LENGTH};
 pub use command::{CommandBuffer, CommandBufferError, CommandBufferStatus, DeviceLoss};
 pub use counters::{

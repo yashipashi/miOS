@@ -1266,6 +1266,16 @@ retry:
 
 			n_minor = (*dnp->dn_clone)(dnp->dn_typeinfo.dev, DEVFS_CLONE_ALLOC);
 			if (n_minor == -1) {
+				/*
+				 * mapple: upstream left DN_CREATE set here, so every later lookup of the node slept in the
+				 * msleep above forever (devonn: the PowerVR render node's minors ran out; backboardd's main
+				 * thread, runningboardd and every new GPU process hung in open/stat, and the phone froze).
+				 */
+				dnp->dn_lflags &= ~DN_CREATE;
+				if (dnp->dn_lflags & DN_CREATEWAIT) {
+					dnp->dn_lflags &= ~DN_CREATEWAIT;
+					wakeup(&dnp->dn_lflags);
+				}
 				error = ENOMEM;
 				goto out;
 			}

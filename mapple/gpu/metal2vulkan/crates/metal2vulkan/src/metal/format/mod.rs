@@ -2628,6 +2628,27 @@ pub fn storage_image_choice(
     storage_choice(pf, StorageUse::READ_WRITE_TEXTURE, profile)
 }
 
+/// The formatless storage view used by the identity resource domains. A direct format needs no
+/// shader conversion. A blue-first format may use its red-first alias: the resource ID carries
+/// the pixel format, so a storage access can exchange red and blue. Other conversions remain
+/// unavailable here until identity-domain accesses implement them.
+pub fn identity_storage_format(pf: PixelFormat, profile: &DeviceProfile) -> Option<vk::Format> {
+    let writable = |format| {
+        profile.supports_format(format, FormatUsage::StorageImage)
+            && profile.supports_format(format, FormatUsage::StorageImageWriteWithoutFormat)
+    };
+    if let Repr::Candidates(_, candidates) = repr(pf) {
+        if let Some(candidate) = candidates.first() {
+            if candidate.emulation == FormatEmulation::Direct && writable(candidate.format) {
+                return Some(candidate.format);
+            }
+        }
+    }
+    let choice = storage_image_choice(pf, profile).ok()?;
+    (choice.class == StorageImageClass::SwizzleBgra && writable(choice.vk_format))
+        .then_some(choice.vk_format)
+}
+
 /// How a storage texture or texture buffer of format `pf` is declared in the shader and viewed
 /// for `use_`.
 ///

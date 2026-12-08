@@ -30,6 +30,7 @@
 
 #include "MT6358PMIC.h"
 #include "MT6358PowerOff.h"
+#include "MTKSpmi.h"
 
 extern "C" {
 #include <machine/machine_routines.h>
@@ -587,7 +588,24 @@ mtk_pmic_poweroff(void)
  * DOW +0x12, MTH +0x14 (1-12), YEA +0x16 (years since 1968). UTC on Android. Read only: the seconds are read again
  * and the whole set retried if they changed in between. Measured 2026-11-04: 2026-11-04 21:00:07 = the Mac's UTC.
  */
-#define RTC_BASE        0x588
+/* The MT6685 puts TC_SEC at 0x580 + 0x12, the same absolute address
+ * as MT6366's 0x588 + 0x0a. Both use a two-byte calendar field stride. */
+#define RTC_SECONDS_REG 0x592
+
+static int
+rtc_read_register(uint32_t addr, uint32_t *field)
+{
+	if (gMapplePwrap) {
+		return mtk_pwrap_read(addr, field);
+	}
+	if (!mtk_spmi_ready()) {
+		return -1;
+	}
+	uint8_t value = 0;
+	int error = mtk_spmi_read(SPMI_SID_MT6685, addr, &value);
+	*field = value;
+	return error;
+}
 
 static uint64_t
 days_from_civil(int64_t y, uint32_t m, uint32_t d)
@@ -603,26 +621,34 @@ days_from_civil(int64_t y, uint32_t m, uint32_t d)
 extern "C" int
 mapple_rtc_read(uint64_t *secs)
 {
-	static const uint32_t off[6] = { 0x0a, 0x0c, 0x0e, 0x10, 0x14, 0x16 };   /* sec min hour day month year */
+	static const uint32_t off[6] = { 0, 2, 4, 6, 10, 12 };   /* sec min hour day month year */
 	static const uint32_t mask[6] = { 0x3f, 0x3f, 0x1f, 0x1f, 0x0f, 0x7f };
 	uint32_t v[6], again = 0;
 	for (int tries = 0; tries < 3; tries++) {
 		for (int i = 0; i < 6; i++) {
-			if (mtk_pwrap_read(RTC_BASE + off[i], &v[i]) != 0) {
+			if (rtc_read_register(RTC_SECONDS_REG + off[i], &v[i]) != 0) {
 				return -1;
 			}
 			v[i] &= mask[i];
 		}
-		if (mtk_pwrap_read(RTC_BASE + off[0], &again) != 0) {
+		if (rtc_read_register(RTC_SECONDS_REG, &again) != 0) {
 			return -1;
 		}
 		if ((again & mask[0]) == v[0]) {
 			break;
 		}
+		if (tries == 2) {
+			return -1;
+		}
 	}
 	uint32_t year = 1968 + v[5];
 	if (v[0] > 59 || v[1] > 59 || v[2] > 23 || v[3] < 1 || v[3] > 31 || v[4] < 1 || v[4] > 12 || year < 2020) {
 		return -2;                                      /* not set (e.g. after the battery ran flat) */
+	}
+	static const uint8_t month_days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+	bool leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+	if (v[3] > month_days[v[4] - 1] + (v[4] == 2 && leap)) {
+		return -2;
 	}
 	*secs = days_from_civil(year, v[4], v[3]) * 86400 + v[2] * 3600 + v[1] * 60 + v[0];
 	return 0;

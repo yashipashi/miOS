@@ -699,6 +699,8 @@ pub struct RenderCommandEncoder {
     hidden: bool,
     /// The dynamic state to record before the next draw.
     dirty: u32,
+    /// mapple (P4): the bound variant discards statically, so it takes no viewport, depth, stencil or blend state.
+    static_discard: bool,
     /// The topology and primitive restart the last draw set.
     topology: Option<(vk::PrimitiveTopology, bool)>,
     /// The pass's visibility result buffer and its `visibilityResultType`.
@@ -720,6 +722,8 @@ pub struct RenderCommandEncoder {
     shadowed: Vec<Shadowed>,
     /// The texture slots of the draw being recorded that read a shadow: function and slot.
     shadow_slots: Vec<(usize, u32)>,
+    input_read: bool,
+    input_set: Option<(Vec<(vk::ImageView, vk::ImageLayout)>, vk::DescriptorSet)>,
     /// What a draw of the pipeline state reaches of the bound resources.
     facts: Facts,
     /// The `use_resource` declarations.
@@ -792,6 +796,7 @@ impl CommandBuffer {
                     hidden: false,
                     recorded: None,
                     dirty: ALL,
+                    static_discard: false,
                     topology: None,
                     visibility,
                     results: Results::default(),
@@ -802,6 +807,8 @@ impl CommandBuffer {
                     moved: Vec::new(),
                     shadowed: Vec::new(),
                     shadow_slots: Vec::new(),
+                    input_set: None,
+                    input_read: false,
                     facts: Facts::default(),
                     declared: Declarations::default(),
                     push: Vec::new(),
@@ -869,6 +876,12 @@ fn begin(
             .map(|texture| (TextureObject::object(texture).placement(), Access::Write));
         building.places(places)?;
     }
+    for target in pass
+        .targets()
+        .filter(|target| target.discards_whole(pass.reach))
+    {
+        building.discard_over(TextureObject::object(&target.texture))?;
+    }
     building.overs_before(overs(), false)?;
     let opens = building.opens_command_buffer();
     let command = building.ordered_command()?;
@@ -913,7 +926,7 @@ fn begin(
     }
     // SAFETY: the command buffer records outside any render pass and keeps each attachment's
     // texture until it retires; each attachment is in the layout the pass names.
-    unsafe { pass.begin(device, command, false) };
+    unsafe { building.begin_pass(core, &pass, command, false) }?;
     Ok((pass, command, visibility))
 }
 
@@ -1626,7 +1639,9 @@ impl RenderCommandEncoder {
     /// Err: as [`set_viewport`](Self::set_viewport) for any of them, the encoder's viewports
     /// unchanged; [`Gap::Draw`] of [`DrawKind::Viewports`] for none or more than 16.
     pub fn set_viewports(&mut self, viewports: &[Viewport]) -> Result<(), Error> {
-        if viewports.is_empty() || viewports.len() > MAX_VIEWPORTS {
+        // mapple: a device without multiViewport (PowerVR, maxViewports 1) takes one viewport
+        let most = if self.core.fallbacks.single_viewport { 1 } else { MAX_VIEWPORTS };
+        if viewports.is_empty() || viewports.len() > most {
             return Err(Error::Unsupported(Gap::Draw {
                 kind: DrawKind::Viewports,
             }));
@@ -2493,8 +2508,10 @@ impl RenderCommandEncoder {
         }
         // Points Metal does not rasterize: the vertex function runs, behind an empty scissor.
         let hidden = topology == vk::PrimitiveTopology::POINT_LIST && !compiled.rasterizes_points();
-        let pipeline = compiled.pipeline(topology, self.raster)?;
-        let discards = compiled.discards();
+        let baked = self.baked(topology, restart);
+        let pipeline = compiled.pipeline(topology, self.raster, baked)?;
+        let discards = compiled.discards() && baked.is_none();
+        self.static_discard = compiled.discards() && baked.is_some();
         let writes_memory = draws.writes_memory;
         let building = (self.building.as_ref())
             .expect("an encoder holds its command buffer's recording until it ends");
@@ -2560,6 +2577,7 @@ impl RenderCommandEncoder {
                 self.overs_after(commands);
             }
         }
+        self.native_inputs()?;
         // A draw that may read beyond its slots while a read declaration covers an attachment the
         // pass holds out of its home layout, the draw's own moves included: such a read names the
         // texture's own element, whose layout is the home one
@@ -2931,7 +2949,7 @@ impl RenderCommandEncoder {
             }));
         };
         let (topology, _) = primitives(PrimitiveType::Triangle);
-        let pipeline = compiled.pipeline(topology, self.raster)?;
+        let pipeline = compiled.pipeline(topology, self.raster, None)?;
         let made = (&**compiled, self.raster, pipeline);
         let shape = indirect.shape(&self.core, made, buffer.layout(), buffer.size())?;
         Ok(shape.part)
@@ -2975,6 +2993,86 @@ impl RenderCommandEncoder {
             Ok(())
         })?;
         Ok(counts)
+    }
+
+    /// Supplies the implicit framebuffer inputs, and orders prior attachment writes locally.
+    fn native_inputs(&mut self) -> Result<(), Error> {
+        let colors = &self
+            .pipeline
+            .as_ref()
+            .ok_or(Error::Refused(Refusal::NoPipeline))?
+            .inner
+            .compiled
+            .draws
+            .inputs;
+        let fetching = !colors.is_empty();
+        if !fetching && !self.input_read {
+            return Ok(());
+        }
+        self.input_read = fetching;
+        let mut views = Vec::with_capacity(colors.len());
+        for &color in colors {
+            let target = self
+                .pass
+                .colors
+                .get(color as usize)
+                .and_then(Option::as_ref)
+                .ok_or(Error::Unsupported(Gap::Draw {
+                    kind: DrawKind::FetchedAttachment,
+                }))?;
+            views.push((target.attachment.view, target.layout));
+        }
+        let core = &*self.core;
+        let building = self
+            .building
+            .as_mut()
+            .expect("an encoder owns its recording");
+        let set = if fetching {
+            Some(match &self.input_set {
+                Some((known, set)) if known == &views => *set,
+                _ => {
+                    let set = building.input_set(core, &views)?;
+                    self.input_set = Some((views, set));
+                    set
+                }
+            })
+        } else {
+            None
+        };
+        let stages = vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT
+            | vk::PipelineStageFlags2::FRAGMENT_SHADER;
+        let accesses =
+            vk::AccessFlags2::COLOR_ATTACHMENT_WRITE | vk::AccessFlags2::INPUT_ATTACHMENT_READ;
+        let barrier = [vk::MemoryBarrier2::default()
+            .src_stage_mask(stages)
+            .src_access_mask(accesses)
+            .dst_stage_mask(stages)
+            .dst_access_mask(accesses)];
+        // SAFETY: each descriptor names the pass's own view in its current layout; the subpass
+        // declares every color as input with its color index, and includes this self-dependency.
+        unsafe {
+            if let Some(set) = set {
+                core.device.cmd_bind_descriptor_sets(
+                    self.command,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    core.layout,
+                    0,
+                    &[set],
+                    &[],
+                );
+            }
+            core.device.cmd_pipeline_barrier2(
+                self.command,
+                &vk::DependencyInfo::default()
+                    .dependency_flags(vk::DependencyFlags::BY_REGION)
+                    .memory_barriers(&barrier),
+            );
+        }
+        building.count(Metric::Barriers);
+        if fetching {
+            building.count(Metric::AttachmentLoopReads);
+        }
+        Ok(())
     }
 
     /// What a draw of `draws` reads of its pass's attachments through textures. A texture whose
@@ -3348,12 +3446,57 @@ impl RenderCommandEncoder {
     /// # Safety
     ///
     /// The encoder's command buffer is inside its pass's rendering.
+    /// mapple (P4): on a device without the extended dynamic state, the state this draw bakes into its pipeline
+    /// variant; `None` elsewhere.
+    fn baked(&self, topology: vk::PrimitiveTopology, restart: bool) -> Option<crate::render::Baked> {
+        if !self.core.fallbacks.pipeline_variants {
+            return None;
+        }
+        let [constant, slope, _] = self.depth_bias;
+        let triangles = !matches!(
+            topology,
+            vk::PrimitiveTopology::LINE_LIST | vk::PrimitiveTopology::LINE_STRIP | vk::PrimitiveTopology::POINT_LIST
+        );
+        let t = &self.tests;
+        let ops = |f: &crate::depth_stencil::Face| (f.fail, f.pass, f.depth_fail, f.compare);
+        Some(crate::render::Baked {
+            topology,
+            restart,
+            cull: match self.cull_mode {
+                CullMode::None => vk::CullModeFlags::NONE,
+                CullMode::Front => vk::CullModeFlags::FRONT,
+                CullMode::Back => vk::CullModeFlags::BACK,
+            },
+            front: match self.winding {
+                Winding::Clockwise => vk::FrontFace::CLOCKWISE,
+                Winding::CounterClockwise => vk::FrontFace::COUNTER_CLOCKWISE,
+            },
+            depth_test: t.depth_test,
+            depth_write: t.depth_write,
+            depth_compare: t.depth_compare,
+            stencil_test: t.stencil,
+            stencil_ops: [ops(&t.faces[0]), ops(&t.faces[1])],
+            depth_bias: triangles && (constant != 0.0 || slope != 0.0),
+            viewports: self.viewport_count as u32,
+        })
+    }
+
     unsafe fn record_state(
         &mut self,
         topology: vk::PrimitiveTopology,
         restart: bool,
         hidden: bool,
     ) {
+        // mapple (P4): the extended dynamic state is baked into the pipeline variant the draw bound
+        let variants = self.core.fallbacks.pipeline_variants;
+        if variants && self.static_discard {
+            // A statically discarding variant ignores every other state (and validation refuses setting it): set
+            // none, and set all again at the next draw of a rasterizing variant, as its bind invalidated them.
+            self.dirty = ALL;
+            self.recorded = None;
+            self.topology = None;
+            return;
+        }
         let device = &self.core.device;
         let command = self.command;
         let dirty = self.dirty;
@@ -3368,7 +3511,11 @@ impl RenderCommandEncoder {
                 for (at, viewport) in viewports.iter_mut().zip(&self.viewports[..count]) {
                     *at = vk_viewport(viewport);
                 }
-                device.cmd_set_viewport_with_count(command, &viewports[..count]);
+                if variants {
+                    device.cmd_set_viewport(command, 0, &viewports[..count]);
+                } else {
+                    device.cmd_set_viewport_with_count(command, &viewports[..count]);
+                }
             }
             if dirty & VIEWPORT != 0 || hidden != self.hidden {
                 let mut scissors = [vk::Rect2D::default(); MAX_VIEWPORTS];
@@ -3377,10 +3524,14 @@ impl RenderCommandEncoder {
                         *scissor = rect(self.drawn_through(at));
                     }
                 }
-                device.cmd_set_scissor_with_count(command, &scissors[..count]);
+                if variants {
+                    device.cmd_set_scissor(command, 0, &scissors[..count]);
+                } else {
+                    device.cmd_set_scissor_with_count(command, &scissors[..count]);
+                }
                 self.hidden = hidden;
             }
-            if dirty & CULL != 0 {
+            if dirty & CULL != 0 && !variants {
                 let mode = match self.cull_mode {
                     CullMode::None => vk::CullModeFlags::NONE,
                     CullMode::Front => vk::CullModeFlags::FRONT,
@@ -3388,7 +3539,7 @@ impl RenderCommandEncoder {
                 };
                 device.cmd_set_cull_mode(command, mode);
             }
-            if dirty & FRONT != 0 {
+            if dirty & FRONT != 0 && !variants {
                 let face = match self.winding {
                     Winding::Clockwise => vk::FrontFace::CLOCKWISE,
                     Winding::CounterClockwise => vk::FrontFace::COUNTER_CLOCKWISE,
@@ -3399,7 +3550,7 @@ impl RenderCommandEncoder {
             // before the first draw. A draw whose tests are not dirty copies none of them.
             if dirty & (DEPTH | STENCIL) != 0 {
                 let (t, was) = (self.tests, self.recorded);
-                if dirty & DEPTH != 0 {
+                if dirty & DEPTH != 0 && !variants {
                     if was.is_none_or(|w| w.depth_test != t.depth_test) {
                         device.cmd_set_depth_test_enable(command, t.depth_test);
                     }
@@ -3411,14 +3562,14 @@ impl RenderCommandEncoder {
                     }
                 }
                 if dirty & STENCIL != 0 {
-                    if was.is_none_or(|w| w.stencil != t.stencil) {
+                    if !variants && was.is_none_or(|w| w.stencil != t.stencil) {
                         device.cmd_set_stencil_test_enable(command, t.stencil);
                     }
                     for (at, face) in both.iter().enumerate() {
                         let f = &t.faces[at];
                         let old = was.map(|w| w.faces[at]);
                         let ops = |f: &Face| (f.fail, f.pass, f.depth_fail, f.compare);
-                        if old.is_none_or(|o| ops(&o) != ops(f)) {
+                        if !variants && old.is_none_or(|o| ops(&o) != ops(f)) {
                             device.cmd_set_stencil_op(
                                 command,
                                 *face,
@@ -3458,11 +3609,11 @@ impl RenderCommandEncoder {
             if dirty & BIAS != 0 {
                 device.cmd_set_depth_bias(command, constant, clamp, slope);
             }
-            if dirty & BIAS != 0 || biased != self.biased {
+            if !variants && (dirty & BIAS != 0 || biased != self.biased) {
                 device.cmd_set_depth_bias_enable(command, biased);
                 self.biased = biased;
             }
-            if self.topology != Some((topology, restart)) {
+            if !variants && self.topology != Some((topology, restart)) {
                 device.cmd_set_primitive_topology(command, topology);
                 device.cmd_set_primitive_restart_enable(command, restart);
                 self.topology = Some((topology, restart));
@@ -3523,15 +3674,15 @@ impl RenderCommandEncoder {
         let core = &*self.core;
         // SAFETY: the command buffer is inside the pass's rendering, which nothing else records
         // into while the encoder holds it.
-        unsafe { core.device.cmd_end_rendering(self.command) };
+        unsafe { crate::render_pass::end(core, self.command) };
         let recorded = record(building, core);
         // SAFETY: the command buffer records outside any rendering and keeps each attachment's
         // texture until it retires; each attachment stays in the layout the pass renders it in,
         // and what `record` recorded orders itself after the rendering and before the next by
         // barriers of its own.
-        unsafe { self.pass.begin(&core.device, self.command, true) };
+        let resumed = unsafe { building.begin_pass(core, &self.pass, self.command, true) };
         self.wrote = false;
-        recorded
+        recorded.and(resumed)
     }
 
     /// `endEncoding`: ends the pass, one `vkCmdEndRendering`, the copies of its visibility
@@ -3569,7 +3720,7 @@ impl RenderCommandEncoder {
         // into while the encoder holds it, and keeps the query's pool until it retires.
         unsafe {
             self.results.end(device, self.command);
-            device.cmd_end_rendering(self.command);
+            crate::render_pass::end(core, self.command);
         }
         self.copy_results(&mut building);
         if self.pass.resolving {

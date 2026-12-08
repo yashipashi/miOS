@@ -94,6 +94,7 @@ pub(crate) const MAX_PLANES: usize = 4;
 const IN_PLACE_USAGE: vk::ImageUsageFlags = vk::ImageUsageFlags::from_raw(
     vk::ImageUsageFlags::SAMPLED.as_raw()
         | vk::ImageUsageFlags::COLOR_ATTACHMENT.as_raw()
+        | vk::ImageUsageFlags::INPUT_ATTACHMENT.as_raw()
         | vk::ImageUsageFlags::TRANSFER_SRC.as_raw()
         | vk::ImageUsageFlags::TRANSFER_DST.as_raw(),
 );
@@ -1108,7 +1109,7 @@ impl Device {
                 format: m.format,
                 view_formats: m.list,
                 block: Some(Arc::clone(&block)),
-                d3d11: false,
+                external_family: None,
                 linear_attachment: linear,
             })
             .collect();
@@ -1400,7 +1401,7 @@ impl Device {
                 format: m.format,
                 view_formats: m.list,
                 block: None,
-                d3d11: false,
+                external_family: None,
                 linear_attachment: linear,
             });
         }

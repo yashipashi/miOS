@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::device::profile::{FloatControls, Limits};
+use crate::device::profile::{FloatControls, Limits, SpirvVersion};
 use crate::device::requirements::{ApiVersion, FormatUsage, VkExtension, VkFeature};
 use crate::vk;
 
@@ -74,6 +74,14 @@ pub struct DeviceDescription {
     /// `maxBufferLength` and the runtime's heap sizes read them from the `Device`.
     #[cfg_attr(feature = "serde", serde(default))]
     pub allocation: AllocationLimits,
+    /// mapple: the newest SPIR-V version the device takes, which every module compiled for it is
+    /// written in: [`SpirvVersion::V1_5`] (the default, upstream's) or [`SpirvVersion::V1_4`] for a
+    /// device that takes 1.4 at most (Vulkan 1.1 with `VK_KHR_spirv_1_4`), which the consumer sets.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "SpirvVersion::is_default")
+    )]
+    pub spirv_version: SpirvVersion,
 }
 
 /// A device's allocation sizes, [`DeviceDescription::allocation`]: device facts that size
@@ -174,6 +182,7 @@ impl DeviceDescription {
             khr_format_feature_flags2: false,
             generated_commands: None,
             allocation: AllocationLimits::default(),
+            spirv_version: SpirvVersion::V1_5,
         }
     }
 

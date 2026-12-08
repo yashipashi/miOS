@@ -365,6 +365,16 @@ lpm_bridge(void)
     lpm_apply(token, "start");
 }
 
+static void command(char *line);
+
+static void *
+command_thread(void *arg)
+{
+    command((char *)arg);
+    free(arg);
+    return NULL;
+}
+
 int
 main(void)
 {
@@ -428,6 +438,18 @@ main(void)
                 say("mappled: fd %d mode 0%o rdev 0x%x read %zd bytes\n", fd, st.st_mode, st.st_rdev, n);
             }
         }
-        command(line);
+        /*
+         * Each command on a thread of its own: the reader goes straight back to read(). A command that blocked here
+         * (a stat on a busy path, a write to the link, a spawn) left the link with no reader until a reboot (7 Dec 2026:
+         * "mappled: not reading", several times an evening). Commands still start in the order they arrive.
+         */
+        char *copy = strdup(line);
+        pthread_t ct;
+        if (copy == NULL || pthread_create(&ct, NULL, command_thread, copy) != 0) {
+            command(line);
+            free(copy);
+        } else {
+            pthread_detach(ct);
+        }
     }
 }

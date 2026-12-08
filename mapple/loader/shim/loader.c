@@ -11,6 +11,9 @@
 #include "console.h"
 #include "fdt.h"
 #include "identity.h"
+#ifdef DEVONN
+#include "gpueb.h"
+#endif
 #include "loader.h"
 #ifdef MT6781_SHIM
 #include "holes.h"
@@ -19,6 +22,7 @@ const char *mapple_bootfile(const char *payload_cmdline);	/* bootrec.c */
 
 #define BOOT_LINE_LENGTH	608
 #define MAPPLE_PAYLOAD_LINE_OFF	0x1000	/* in the boot_args page, after struct boot_args */
+#define MAPPLE_LKDTB_OFF	0x3f00	/* in the boot_args page: "MMPHDTB1", then LK's tree address */
 #define PAGE_16K		0x4000UL
 
 #ifdef MT6781_SHIM
@@ -151,6 +155,50 @@ const char *loader_boot(uintptr_t dtb)
 #ifdef MT6781_SHIM
 	int nholes = -1;
 	if (!has_arg(cmdline, "mp_mem4g=0")) {
+#ifdef DEVONN
+		/*
+		 * devonn: all of the 6 GiB (DRAM ends at 0x1c0000000; the payload's 2.5 GiB layout stops short of LK's
+		 * cmdq reservation at 0x1bfe00000). LK starts this program low in DRAM, so the kernel cannot simply go to
+		 * DRAM's start: the base is the lowest 16 KiB page from which the kernel, its ADT and boot_args land clear
+		 * of every hole and of this program with its payload ([_head, rd_end), a hole too, as it runs during the
+		 * copy). What lies under the base is not XNU's. No such base: the 2.5 GiB layout.
+		 */
+		extern char _head[];
+		uint64_t end = 0x1c0000000ULL;
+		uint64_t lo_off = ~0ULL;
+		for (uint32_t i = 0; i < p->nsegs; i++)
+			if (p->segs[i].vmaddr - p->virt_base < lo_off)
+				lo_off = p->segs[i].vmaddr - p->virt_base;
+		uint64_t top_off = ((p->kernel_end - p->virt_base + p->adt_size + PAGE_16K - 1) & ~(PAGE_16K - 1)) + PAGE_16K;
+		uint64_t base = 0;
+		int all = mem_holes(dtb, (uintptr_t)_head, rd_end, DRAM_BASE, end, mem4g_holes);
+		for (int c = -1; all > 0 && c < all && !base; c++) {
+			/* 32 MiB: an L2 block of the 16 KiB granule, as XNU's early maps take the physical base
+			 * (0x4125c000, the first base tried, hung before the console) */
+			uint64_t cand = ((c < 0 ? DRAM_BASE : mem4g_holes[c][1]) + 0x1ffffffULL) & ~0x1ffffffULL;
+			uint64_t k0 = cand + lo_off, k1 = cand + top_off;
+			int clear = k1 <= end;
+			for (int i = 0; i < all && clear; i++)
+				if (k0 < mem4g_holes[i][1] && mem4g_holes[i][0] < k1)
+					clear = 0;
+			if (clear)
+				base = cand;
+		}
+		uint64_t top = base + top_off;
+		nholes = base ? mem_holes(dtb, (uintptr_t)_head, rd_end, base, end, mem4g_holes) : -1;
+		if (nholes > 0) {
+			uint64_t free = end - base;
+			for (int i = 0; i < nholes; i++)
+				free -= mem4g_holes[i][1] - mem4g_holes[i][0];
+			phys_base = base;
+			mem_size = end - base;
+			con_hex2("MEM4G", "base=", base, "free MiB=", free >> 20);
+		} else {
+			con_str("MEM4G", "no usable hole list: the 2.5 GB layout");
+		}
+		(void)top;
+	}
+#else
 		uint64_t end = p->phys_base + p->mem_size;
 		uint64_t adt = p->kernel_end - p->virt_base + DRAM_BASE;
 		uint64_t top = ((adt + p->adt_size + PAGE_16K - 1) & ~(PAGE_16K - 1)) + PAGE_16K;
@@ -173,6 +221,7 @@ const char *loader_boot(uintptr_t dtb)
 			con_str("MEM4G", "no usable hole list: the 2 GB layout");
 		}
 	}
+#endif
 #endif
 	pa_of_va_base = phys_base - p->virt_base;
 
@@ -255,6 +304,20 @@ const char *loader_boot(uintptr_t dtb)
 			mh->range[i][0] = mem4g_holes[i][0];
 			mh->range[i][1] = mem4g_holes[i][1];
 		}
+	}
+#endif
+	/* LK's own tree, for drivers that need what LK put in it (the modem's /chosen ccci,modem_info_v2: mt6855_ccci.c) */
+	volatile uint64_t *lkdtb = (volatile uint64_t *)(ba_pa + MAPPLE_LKDTB_OFF);
+	lkdtb[0] = 0x3142544448504d4dULL;	/* "MMPHDTB1" */
+	lkdtb[1] = dtb;
+#ifdef DEVONN
+	/* Publish only when the vendor mailbox driver was explicitly selected. */
+	struct gpueb_resources *gpu = (struct gpueb_resources *)(ba_pa + GPUEB_RECORD_OFFSET);
+	_Static_assert(GPUEB_RECORD_OFFSET + sizeof(*gpu) <= PAGE_16K, "GPUEB record fits boot page");
+	gpu->magic = 0;
+	if ((has_arg(line, "mp_gpueb=1") || has_arg(line, "mp_gpueb=2") || has_arg(line, "mp_gpueb=3")) && dtb) {
+		uint32_t bytes = __builtin_bswap32(((const volatile uint32_t *)dtb)[1]);
+		(void)gpueb_resources_from_fdt((const void *)dtb, bytes, gpu);
 	}
 #endif
 	con_hex2("BOOTARG", "pa=", ba_pa, "top=", top);

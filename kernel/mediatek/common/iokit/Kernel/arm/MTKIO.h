@@ -74,7 +74,7 @@ private:
 	IOCommandGate          *fGate;
 	IOInterruptEventSource *fInterrupt;
 	uint32_t                fSrcHz, fSpeedHz, fClockDiv, fBusId;
-	uint16_t                fTiming, fLTiming, fHWTimeout, fExtConf;
+	uint16_t                fTiming, fLTiming, fHWTimeout, fExtConf, fSlaveAddressReg;
 	volatile uint16_t       fIrqStat;
 	bool                    fDone;
 	uint32_t                fErrors;

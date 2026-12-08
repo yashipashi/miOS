@@ -2302,7 +2302,9 @@ fn record_mode_refuses_a_case_whose_metal_run_stopped() {
         // A refusal at the site the case makes with `made`: the run stops, and no recording is
         // written. The site is named, and the refusal in the words a ledger row uses.
         let mut stops = StubSide::new(words(&[7])).refusing("library", refusal.clone());
-        let error = record(&case, &mut stops, 1, Validated::Ran).unwrap_err();
+        let error =
+            crate::record::record_with_host_check(&case, &mut stops, 1, Validated::Ran, || Ok(()))
+                .unwrap_err();
         let RecordError::Refused {
             case: named,
             at,
@@ -2323,8 +2325,14 @@ fn record_mode_refuses_a_case_whose_metal_run_stopped() {
         // same case, the same refusal, at the site it carries past. The transcript is the whole
         // case with one query Metal answered nil for, which is Metal's answer, so it records.
         let mut carries = StubSide::new(words(&[7])).refusing("texture", refusal);
-        let answer = record(&case, &mut carries, 1, Validated::Ran)
-            .expect("a refusal a sweep carries past is Metal's answer, not a truncated run");
+        let answer = crate::record::record_with_host_check(
+            &case,
+            &mut carries,
+            1,
+            Validated::Ran,
+            || Ok(()),
+        )
+        .expect("a refusal a sweep carries past is Metal's answer, not a truncated run");
         assert_eq!(answer.provenance, Provenance::MetalRun);
         let printed = format!("{:?}", answer.outcomes[0].transcript);
         assert!(
@@ -2355,7 +2363,9 @@ fn record_mode_counts_the_outcomes_it_saw_with_their_runs() {
     {
         let case = WordsCase::new("words", 2);
         let mut side = StubSide::new(words(&[1, 2]));
-        let answer = record(&case, &mut side, 3, Validated::Ran).unwrap();
+        let answer =
+            crate::record::record_with_host_check(&case, &mut side, 3, Validated::Ran, || Ok(()))
+                .unwrap();
         assert_eq!(answer.runs, 3);
         assert_eq!(
             answer.outcomes.len(),

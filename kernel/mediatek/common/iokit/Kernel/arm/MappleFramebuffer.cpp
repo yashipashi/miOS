@@ -111,6 +111,8 @@
 extern "C" int mapple_console_muted;     /* osfmk/console/serial_console.c */
 extern "C" void (*mapple_fb_panic_hook)(void);   /* pexpert/arm/pe_serial.c */
 extern "C" void mt6781_cpufreq_ui_activity(void);        /* osfmk/arm64/mt6781_cpufreq.c: 0183 UI boost */
+extern "C" void mapple_devonn_backlight_sleep(bool sleep);
+extern "C" int mapple_devonn_backlight_level(uint32_t level);   /* MTKIO.cpp, mp_bl=1 */
 extern "C" void mtk_ufs_safe_clear(void);                /* bsd/dev/mtk_ufs.c */
 
 #if defined(MT6781)
@@ -312,8 +314,10 @@ public:
 	volatile uint32_t fBlWant;    /* panel level to send at the next tick, 0xffffffff = none */
 	uint32_t      fBlLevel;       /* last level sent; until fBlSent, LK's level, not known */
 	uint32_t      fBlOff;         /* mp_fb_bloff: backlight off while the display is */
+	uint32_t      fBlI2C;         /* mp_bl=1: without DSI, levels go to the LED driver over I2C (devonn) */
 	uint32_t      fBlMin;         /* mp_fb_blmin: the panel level iOS's 1 is sent as */
 	bool          fBlResend;      /* "disp blmin": send fBlWant even if unchanged */
+	bool          fBlNoDsiSaid;   /* the no-DSI backlight note, once */
 	uint32_t      fBlResume;      /* level for when the display is on again */
 	const char   *fBlFrom;        /* who asked for fBlWant */
 	uint32_t      fBlNits16;      /* CoreBrightness's request, nits << 16 */
@@ -584,6 +588,8 @@ AppleCLCD::start(IOService *provider)
 	fBlWant = 0xffffffffu;
 	fBlOff = 1;
 	PE_parse_boot_argn("mp_fb_bloff", &fBlOff, sizeof(fBlOff));
+	fBlI2C = 0;
+	PE_parse_boot_argn("mp_bl", &fBlI2C, sizeof(fBlI2C));
 	PE_parse_boot_argn("mp_fb_blmin", &fBlMin, sizeof(fBlMin));
 	fBlMin = MIN(fBlMin, 2047u);         /* PANEL_LEVEL_MAX */
 	fHzIdleMs = 500;
@@ -648,6 +654,7 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
 	AppleCLCD *fb = (AppleCLCD *)owner;
 	fb->hzPolicy();                 /* 0189: a pending refresh switch happens here, on the work loop */
 	fb->lightTick();                /* 0191: brightness / color matrix changes */
+	mapple_devonn_backlight_sleep(fb->fBlOff && fb->fPowerOff && fb->fFadeStep > 6);
 	uint64_t count = ++fb->fVsyncCount;
 	/*
 	 * 0135, scanout: look for a finished frame before the switch, so one found now is on screen at this frame end
@@ -700,7 +707,10 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
 			for (uint32_t y = 0; y < fb->fHeight; y++) {
 				volatile uint32_t *row = (volatile uint32_t *)(px + (uint64_t)y * fb->fRowBytes);
 				for (uint32_t x = 0; x < fb->fWidth; x++) {
-					row[x] = step < 6 ? (row[x] >> 1) & 0x7f7f7f7f : 0;
+					/* This full-screen layer covers LK's earlier image. Its alpha
+					 * must remain opaque even when the RGB channels reach zero. */
+					uint32_t rgb = step < 6 ? (row[x] >> 1) & 0x007f7f7fu : 0;
+					row[x] = 0xff000000u | rgb;
 				}
 			}
 		}
@@ -2410,6 +2420,44 @@ AppleCLCD::lightTick(void)
 		bl = 0xffffffffu;
 	}
 	if (bl == 0xffffffffu && !matrix) {
+		return;
+	}
+	if (!dispMap()) {
+		/*
+		 * mp_fb_pipe=0: no DSI, so no DCS 51. With mp_bl=1 the level goes to the LED driver's brightness
+		 * register instead (the off stays with mapple_devonn_backlight_sleep); otherwise the display off is
+		 * the software fade to black only.
+		 */
+		if (fBlI2C != 0 && bl != 0xffffffffu && !dark) {
+			int r = mapple_devonn_backlight_level(blPanel(bl));
+			if (r == 0) {
+				blLog(bl, fBlFrom, " (I2C LED driver, mp_bl=1)");
+				fBlLevel = bl;
+				fBlSent++;
+				if (fBacklight != NULL) {
+					fBacklight->publishLevel(bl);
+				}
+				fBlWant = 0xffffffffu;
+				fMatrixDirty = false;
+				return;
+			}
+			if (r == -2) {          /* an I2C error: again at the next tick */
+				blLog(bl, fBlFrom, ": I2C LED driver write failed, again at the next tick");
+				fMatrixDirty = false;
+				return;
+			}
+			/* -1: no LED driver known, as without mp_bl */
+		}
+		if (bl != 0xffffffffu && !fBlNoDsiSaid) {
+			blLog(bl, dark ? "display off" : fBlFrom, ": no DSI (mp_fb_pipe=0), backlight stays as LK set it");
+			fBlNoDsiSaid = true;
+		}
+		fBlWant = 0xffffffffu;
+		if (dark) {
+			fBlLevel = 0;           /* counts as off: the dark branch stops asking */
+			fBlSent = fBlSent != 0 ? fBlSent : 1;
+		}
+		fMatrixDirty = false;
 		return;
 	}
 	IOLockLock(fScanLock);

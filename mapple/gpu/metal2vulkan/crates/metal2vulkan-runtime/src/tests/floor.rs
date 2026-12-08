@@ -159,6 +159,7 @@ pub(super) fn at_the_floor() -> Queried {
         memory: memory(&[DEVICE_LOCAL, SHARED_MEMORY, RING_MEMORY]),
         time_domains: TIME_DOMAINS.to_vec(),
         generated_commands: crate::dgc::DgcProperties::default(),
+        lower_floor: false,
     }
 }
 
@@ -415,7 +416,7 @@ fn a_device_at_the_floor_is_above_it() {
     assert_eq!(capabilities.extensions, DEVICE_EXTENSIONS);
     assert_eq!(capabilities.queue_family, 0);
     assert_eq!(
-        choose(&capabilities.memory, u32::MAX),
+        choose(&capabilities.memory, u32::MAX, false),
         Ok(MemoryTypes {
             private: 0,
             shared: 1,
@@ -1031,7 +1032,7 @@ fn memory_types_are_the_first_with_their_flags_that_buffers_can_use() {
         RING_MEMORY,
     ]);
     assert_eq!(
-        choose(&device, u32::MAX),
+        choose(&device, u32::MAX, false),
         Ok(MemoryTypes {
             private: 0,
             shared: 2,
@@ -1039,7 +1040,7 @@ fn memory_types_are_the_first_with_their_flags_that_buffers_can_use() {
         })
     );
     assert_eq!(
-        choose(&device, !((1 << 2) | (1 << 4))),
+        choose(&device, !((1 << 2) | (1 << 4)), false),
         Ok(MemoryTypes {
             private: 0,
             shared: 3,
@@ -1048,7 +1049,7 @@ fn memory_types_are_the_first_with_their_flags_that_buffers_can_use() {
     );
     // Private memory is the first device-local type buffers can use, whatever its other flags.
     assert_eq!(
-        choose(&device, !(1 | (1 << 4))),
+        choose(&device, !(1 | (1 << 4)), false),
         Ok(MemoryTypes {
             private: 5,
             shared: 2,
@@ -1058,7 +1059,7 @@ fn memory_types_are_the_first_with_their_flags_that_buffers_can_use() {
     // One type with every flag serves all three, as on a CPU device.
     let all = memory(&[SHARED_MEMORY | RING_MEMORY]);
     assert_eq!(
-        choose(&all, 1),
+        choose(&all, 1, false),
         Ok(MemoryTypes {
             private: 0,
             shared: 0,
@@ -1067,7 +1068,7 @@ fn memory_types_are_the_first_with_their_flags_that_buffers_can_use() {
     );
     // Bits past the device's types choose nothing.
     assert_eq!(
-        choose(&device, !0b11_1111).map_err(|missing| missing.len()),
+        choose(&device, !0b11_1111, false).map_err(|missing| missing.len()),
         Err(3)
     );
 }
@@ -2188,7 +2189,7 @@ fn every_device_the_loader_lists_is_above_the_floor() {
         let memory = unsafe { memory_types(&device, capabilities) };
         // SAFETY: nothing made from `device` is alive.
         unsafe { device.destroy_device(None) };
-        memory.map_err(|below| below.to_string())
+        memory.map(|(types, _alignment)| types).map_err(|error| error.to_string())
     }
 
     let runtime = crate::tests::validation::instance(&[]);
@@ -2307,4 +2308,157 @@ fn a_device_that_does_not_calibrate_the_host_clock_is_below_the_floor() {
         ]
     );
     assert!(TIME_DOMAINS[1] == crate::HOST_DOMAIN);
+}
+
+/// mapple: a PowerVR-like device under the lower floor (`METAL2VULKAN_FLOOR=vk11`): Vulkan 1.1.170, the promoted
+/// extensions listed, no robustness2 / calibrated timestamps, no dynamic rendering, maintenance4, demote,
+/// terminate or zero-initialized workgroup memory. Every item it lacks is a fallback; the device is refused only
+/// for the fallbacks not implemented yet, each named.
+#[test]
+fn a_vulkan_1_1_device_takes_fallbacks_under_the_lower_floor() {
+    let mut device = at_the_floor();
+    device.version = vk::make_api_version(0, 1, 1, 170);
+    device.lower_floor = true;
+    device.extensions.retain(|e| {
+        e.as_c_str() != ash::ext::robustness2::NAME && e.as_c_str() != ash::ext::calibrated_timestamps::NAME
+    });
+    for &e in crate::pvr_floor::REQUIRED_PROMOTED {
+        device.extensions.push(e.to_owned());
+    }
+    device.time_domains.clear();
+    device.features.vulkan13.dynamic_rendering = vk::FALSE;
+    device.features.vulkan13.maintenance4 = vk::FALSE;
+    device.features.robustness2.null_descriptor = vk::FALSE;
+    // P2-P7 implemented: the device is taken, with its fallbacks named
+    let caps = crate::floor::decide(&device).expect("the lower floor takes a PowerVR-like device");
+    let f = caps.fallbacks;
+    assert!(f.promoted_commands && f.render_passes && f.pipeline_variants && f.null_descriptors);
+    assert!(f.host_timestamps && f.spirv_1_4 && f.no_maintenance4);
+    assert!(caps.extensions.contains(&ash::khr::create_renderpass2::NAME));
+    assert!(!caps.extensions.contains(&ash::ext::robustness2::NAME));
+    // The same device without the lower floor is refused for its version alone, as upstream.
+    device.lower_floor = false;
+    assert_eq!(only_missing(&device), Missing::Version(vk::make_api_version(0, 1, 1, 170)));
+}
+
+/// mapple: the PowerVR's own answers (android-compat's pvr-device-caps.txt) against the lower floor: prints every
+/// item the real device lacks after the fallbacks. Run with `--nocapture`; skipped where the dump is absent.
+#[test]
+fn the_powervr_dump_against_the_lower_floor() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../android-compat/pvr-device-caps.txt");
+    let text = std::fs::read_to_string(path).expect("committed physical-device capture");
+    let caps = crate::pvr_floor::Caps::parse(&text);
+    let mut device = at_the_floor();
+    device.version = vk::make_api_version(0, 1, 1, 170);
+    device.lower_floor = true;
+    device.extensions = caps.extensions.iter().map(|e| std::ffi::CString::new(e.as_str()).unwrap()).collect();
+    device.time_domains.clear();
+    device.memory = vk::PhysicalDeviceMemoryProperties::default();
+    for line in text.lines().filter(|line| line.starts_with("memoryType ")) {
+        let words: Vec<_> = line.split_whitespace().collect();
+        let index = words[1].trim_end_matches(':').parse::<usize>().unwrap();
+        let flags = u32::from_str_radix(words[3].trim_start_matches("0x"), 16).unwrap();
+        device.memory.memory_types[index].property_flags = vk::MemoryPropertyFlags::from_raw(flags);
+        device.memory.memory_type_count += 1;
+    }
+    let queue = text.lines().find(|line| line.starts_with("queueFamily 0:")).unwrap();
+    let mut fields = queue.split_whitespace();
+    assert!(fields.any(|field| field == "timestampValidBits"));
+    device.families[0].timestamp_valid_bits = fields.next().unwrap().parse().unwrap();
+    // every feature the floor knows, as the dump reports it (all were true at the floor)
+    let mut features = device.features;
+    let mut exts = device.extensions.clone();
+    crate::pvr_floor::mask_with_caps(&caps, &mut exts, &mut features);
+    device.features = features;
+    // the descriptor limits the floor checks, from the dump
+    let v = |name: &str| caps.value(name).map(|x| x.min(u64::from(u32::MAX)) as u32);
+    let d = &mut device.vulkan12;
+    macro_rules! lim {
+        ($($field:ident = $name:literal),*) => { $(if let Some(x) = v($name) { d.$field = x; })* };
+    }
+    lim!(
+        max_per_stage_descriptor_update_after_bind_sampled_images = "maxPerStageDescriptorUpdateAfterBindSampledImages",
+        max_descriptor_set_update_after_bind_sampled_images = "maxDescriptorSetUpdateAfterBindSampledImages",
+        max_per_stage_descriptor_update_after_bind_storage_images = "maxPerStageDescriptorUpdateAfterBindStorageImages",
+        max_descriptor_set_update_after_bind_storage_images = "maxDescriptorSetUpdateAfterBindStorageImages",
+        max_per_stage_descriptor_update_after_bind_samplers = "maxPerStageDescriptorUpdateAfterBindSamplers",
+        max_descriptor_set_update_after_bind_samplers = "maxDescriptorSetUpdateAfterBindSamplers",
+        max_per_stage_update_after_bind_resources = "maxPerStageUpdateAfterBindResources",
+        max_update_after_bind_descriptors_in_all_pools = "maxUpdateAfterBindDescriptorsInAllPools"
+    );
+    let l = &mut device.limits;
+    macro_rules! lim2 {
+        ($($field:ident = $name:literal),*) => { $(if let Some(x) = v($name) { l.$field = x; })* };
+    }
+    lim2!(
+        max_sampler_allocation_count = "maxSamplerAllocationCount",
+        max_compute_work_group_invocations = "maxComputeWorkGroupInvocations",
+        max_color_attachments = "maxColorAttachments",
+        max_fragment_output_attachments = "maxFragmentOutputAttachments",
+        max_push_constants_size = "maxPushConstantsSize",
+        max_compute_shared_memory_size = "maxComputeSharedMemorySize",
+        max_bound_descriptor_sets = "maxBoundDescriptorSets",
+        max_vertex_input_attributes = "maxVertexInputAttributes",
+        max_vertex_input_bindings = "maxVertexInputBindings",
+        max_viewports = "maxViewports",
+        timestamp_compute_and_graphics = "timestampComputeAndGraphics"
+    );
+    for (i, name) in ["maxComputeWorkGroupSize[0]", "maxComputeWorkGroupSize[1]", "maxComputeWorkGroupSize[2]"]
+        .iter()
+        .enumerate()
+    {
+        if let Some(x) = v(name) {
+            l.max_compute_work_group_size[i] = x;
+        }
+    }
+    assert_eq!(l.max_compute_work_group_size, [512, 512, 64]);
+    assert_eq!(l.timestamp_compute_and_graphics, 0);
+    assert_eq!(device.families[0].timestamp_valid_bits, 0);
+    assert_eq!(device.memory.memory_type_count, 3);
+    let selected = crate::floor::decide(&device).expect("the physical limits have implemented paths");
+    assert!(selected.fallbacks.untimed_queue);
+    assert!(selected.fallbacks.no_maintenance4);
+    let types = choose(&device.memory, u32::MAX, true).expect("coherent shared memory");
+    assert_eq!(types.shared, 1);
+    assert!(choose(&device.memory, u32::MAX, false).is_err());
+    // The remaining cached memory is noncoherent; without type 1, Shared must fail.
+    assert!(choose(&device.memory, !2, true).is_err());
+}
+
+#[cfg(any(m2v_cpu_icd, m2v_gpu))]
+mod on_device {
+    use crate::tests::command::on_device::each_device;
+    use crate::{
+        CommandBufferStatus, MemoryClass, PixelFormat, TextureDescriptor, TextureType,
+        TextureUsage,
+    };
+
+    #[test]
+    fn heap_queries_and_shared_blit_follow_device_capabilities() {
+        each_device("heap_query_and_shared_blit", |name, _, device| {
+            let mut desc = TextureDescriptor::new(TextureType::Type2D, PixelFormat::BGRA8Unorm, 61, 32);
+            desc.usage = TextureUsage::RENDER_TARGET;
+            let fit = device.heap_texture_size_and_align(&desc).expect("image requirements");
+            assert!(fit.size > 0 && fit.align > 0, "{name}: heap requirements");
+            let block = device.take_block(MemoryClass::Shared, 256).expect("shared memory");
+            let buffer = device.new_buffer(block.id, 0, 256, Some(0)).expect("shared buffer");
+            let queue = device.new_command_queue(1).expect("queue");
+            let command = queue.command_buffer().expect("command");
+            let mut blit = command.blit_command_encoder().expect("blit");
+            blit.fill_buffer(&buffer, 0..256, 0x5a).expect("fill");
+            blit.end_encoding();
+            command.commit().expect("commit");
+            command.wait_until_completed().expect("completion");
+            assert_eq!(command.status(), CommandBufferStatus::Completed);
+            let mapping = buffer.contents().expect("mapped storage");
+            // SAFETY: this test owns the 256-byte buffer and its writer has completed.
+            let bytes = unsafe { std::slice::from_raw_parts(mapping.as_ptr(), 256) };
+            assert!(bytes.iter().all(|byte| *byte == 0x5a), "{name}: all bytes filled");
+            if device.core().fallbacks.untimed_queue {
+                assert_eq!((command.gpu_start_time(), command.gpu_end_time()), (0, 0));
+                assert_eq!(device.counters().gauges().timestamp_pools, 0);
+                assert!(device.counters().metrics().untimed_command_buffers > 0);
+            }
+        });
+    }
 }

@@ -44,9 +44,9 @@ static void wr32(uintptr_t a, uint32_t v)
 	wdt_mode = v; wdt_writes++;
 }
 #define rsr(r) (strcmp(r, "CurrentEL") == 0 ? reg_currentel : 0)
-static char image[0x4000] __attribute__((aligned(4096)));
+static char *image;
 #define _head image
-static char payload_area[0x10000] __attribute__((aligned(4096)));
+static char *payload_area;
 #define _end payload_area
 static void __attribute__((noreturn)) halt(void) { longjmp(out, 1); }
 
@@ -64,7 +64,7 @@ const char *loader_boot(uintptr_t dtb) { (void)dtb; booted = 1; longjmp(out, 2);
 #include "mt6855.c"
 
 /* ---- a device tree like LK's: /chosen with initrd and atag,videolfb, /reserved-memory ---- */
-static uint8_t fdt[8192] __attribute__((aligned(8)));
+static uint8_t *fdt;
 static uint32_t off_struct, len_struct, len_strings;
 static char strtab[512];
 static void put32(uint32_t v) { v = __builtin_bswap32(v); memcpy(fdt + off_struct + len_struct, &v, 4); len_struct += 4; }
@@ -91,7 +91,7 @@ static void end(void) { put32(2); }
 static uint64_t rsv_extra = 0;
 static void build_fdt(uint64_t lfb, uint32_t vram)
 {
-	memset(fdt, 0, sizeof(fdt)); len_struct = 0; len_strings = 0; off_struct = 64;
+	memset(fdt, 0, 8192); len_struct = 0; len_strings = 0; off_struct = 64;
 	begin("");
 	begin("chosen");
 	prop_u64("linux,initrd-start", 0x66f00000);
@@ -132,7 +132,7 @@ static void good_regs(void)
 
 static void good_payload(uint64_t phys, uint64_t size)
 {
-	memset(payload_area, 0, sizeof(payload_area));
+	memset(payload_area, 0, 0x10000);
 	memcpy(payload_area, "MAPPLEPL", 8);
 	uint32_t v = 1, n = 1; memcpy(payload_area + 8, &v, 4); memcpy(payload_area + 12, &n, 4);
 	uint64_t adt_off = 0x1000, adt_size = 0x800; memcpy(payload_area + 0x20, &adt_off, 8); memcpy(payload_area + 0x28, &adt_size, 8);
@@ -157,6 +157,10 @@ static int run(const char *name, const char *want)
 int main(void)
 {
 	int ok = 1;
+	/* Host executable globals on arm64 macOS can land inside simulated DRAM. */
+	if (posix_memalign((void **)&image, 4096, 0x16000)) return 1;
+	payload_area = image + 0x4000;
+	fdt = (uint8_t *)(image + 0x14000);
 	build_fdt(0xfe0d0000, 0x1df0000); good_regs(); good_payload(0x100000000ULL, 0xa0000000ULL);
 	ok &= run("phone values", NULL);
 	reg_currentel = 2 << 2; ok &= run("entered at EL2", "EL1"); reg_currentel = 1 << 2;

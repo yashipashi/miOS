@@ -24,6 +24,15 @@ struct mapple_surface_plane {
 	uint8_t  elementWidth, elementHeight;
 };
 
+/* Other GPU drivers may attach a hardware-backed producer fence without depending
+ * on the Mali VM or its command gate. Calls retain the fence outside the table lock. */
+class MappleSurfaceFence : public OSObject {
+	OSDeclareAbstractStructors(MappleSurfaceFence);
+public:
+	virtual bool idle() = 0;
+	virtual IOReturn wait(uint32_t timeoutMs) = 0;
+};
+
 class MappleSurface : public OSObject {
 	OSDeclareDefaultStructors(MappleSurface);
 
@@ -66,6 +75,7 @@ public:
 	 * jobs on the surface wait for this one, not for the promise they will resolve.
 	 */
 	OSObject                 *gpuPrev;
+	MappleSurfaceFence       *externalFence;
 	/* the task that made it (referenced) while its pixels count in that task's footprint (mp_gpu_footprint) */
 	task_t                    owner;
 	/* the last GPU import (kern.mapple_gpu_surf_debug): its VM (compared only, never dereferenced here) and address */
@@ -119,6 +129,10 @@ void mapple_surface_cpu_wrote(MappleSurface *surface);
  */
 bool mapple_gpu_surface_idle(MappleSurface *surface, uint64_t *jobs);
 IOReturn mapple_gpu_surface_wait(MappleSurface *surface, uint32_t timeoutMs);
+bool mapple_surface_external_idle(MappleSurface *surface);
+IOReturn mapple_surface_external_wait(MappleSurface *surface, uint32_t timeoutMs);
+/* Wait for the previous producer, then replace it atomically; bounded by timeoutMs. */
+IOReturn mapple_surface_set_fence(MappleSurface *surface, MappleSurfaceFence *fence, uint32_t timeoutMs);
 
 /*
  * Display (MappleFramebuffer.cpp), from the GPU's work loop: a GPU job that used IOSurfaces completed. If a swap is

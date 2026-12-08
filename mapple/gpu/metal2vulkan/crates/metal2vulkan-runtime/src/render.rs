@@ -152,6 +152,8 @@ pub(crate) struct Draws {
     /// attachment read of the pass through its texture's second element, ordered after every
     /// earlier draw of the pass (`crate::render_encoder`).
     pub(crate) fetched: Vec<u32>,
+    /// Dense set-0 bindings, each the color index supplied as a native input attachment.
+    pub(crate) inputs: Vec<u32>,
     /// Each texture slot a function samples through a bicubic constexpr sampler, with its
     /// function: the slots whose `PushField::BicubicTexels` a draw writes from the bound texture,
     /// and whose texture a draw's checks refuse where the filter's treatment of its format is not
@@ -240,7 +242,7 @@ pub(crate) struct RenderCompiled {
     /// raster state where the descriptor names neither, and those under other raster states. At
     /// most 7: the triangle or patch class's three other raster states, and two of each other
     /// class.
-    later: Mutex<Vec<(vk::PrimitiveTopology, Raster, vk::Pipeline)>>,
+    later: Mutex<Vec<(vk::PrimitiveTopology, Raster, Option<Baked>, vk::Pipeline)>>,
     /// Whether a draw of points rasterizes them: the vertex function writes `[[point_size]]`, or
     /// the descriptor names the point class, under which Metal draws a point of a function that
     /// writes no size 1 pixel wide (the module writes `PointSize` 1.0). Under any other class
@@ -276,6 +278,35 @@ pub(crate) struct RenderCompiled {
 /// `setTriangleFillMode:`, in `VkPipelineRasterizationStateCreateInfo`, which only
 /// `VK_EXT_extended_dynamic_state3` makes dynamic, and the floor does not require it. The default
 /// is Metal's, `Clip` and `Fill`.
+/// mapple (P4): the state a draw sets as extended dynamic state, baked into a pipeline variant on a device without
+/// `VK_EXT_extended_dynamic_state{,2}` (`Fallbacks::pipeline_variants`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct Baked {
+    pub(crate) topology: vk::PrimitiveTopology,
+    pub(crate) restart: bool,
+    pub(crate) cull: vk::CullModeFlags,
+    pub(crate) front: vk::FrontFace,
+    pub(crate) depth_test: bool,
+    pub(crate) depth_write: bool,
+    pub(crate) depth_compare: vk::CompareOp,
+    pub(crate) stencil_test: bool,
+    /// Front and back: fail, pass, depth fail, compare.
+    pub(crate) stencil_ops: [(vk::StencilOp, vk::StencilOp, vk::StencilOp, vk::CompareOp); 2],
+    pub(crate) depth_bias: bool,
+    pub(crate) viewports: u32,
+}
+
+/// mapple (P4): the dynamic states of a variant pipeline: those of Vulkan 1.0 alone.
+const DYNAMIC_1_0: [vk::DynamicState; 7] = [
+    vk::DynamicState::VIEWPORT,
+    vk::DynamicState::SCISSOR,
+    vk::DynamicState::STENCIL_COMPARE_MASK,
+    vk::DynamicState::STENCIL_WRITE_MASK,
+    vk::DynamicState::STENCIL_REFERENCE,
+    vk::DynamicState::DEPTH_BIAS,
+    vk::DynamicState::BLEND_CONSTANTS,
+];
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Raster {
     /// `MTLDepthClipModeClamp`: `depthClampEnable`.
@@ -614,7 +645,19 @@ fn draws(
     let translated = &pipeline.interface;
     if translated.needs_pointer_translation
         || translated.needs_handle_translation
-        || !pipeline.layout.sets.iter().all(of_the_device)
+        || !pipeline.layout.sets.iter().all(|set| {
+            if set.set == 0 {
+                set.bindings.iter().all(|b| {
+                    matches!(
+                        b.source,
+                        metal2vulkan::pipeline::BindingSource::InputAttachment(_)
+                    ) && b.count == 1
+                        && b.ty == metal2vulkan::vk::DescriptorType::INPUT_ATTACHMENT
+                })
+            } else {
+                of_the_device(set)
+            }
+        })
     {
         return Err(draw_input());
     }
@@ -644,6 +687,10 @@ fn draws(
             // parameters. The push field the translator places without the feature is a push
             // field the encoder does not fill, refused below.
             RuntimeFact::BaseVertexInstance => {}
+            // A plain identity variant requires an isotropic runtime state.
+            // new_sampler_state refuses anisotropic states without the device
+            // feature, so a draw cannot bind an unsupported emulation variant.
+            RuntimeFact::AnisotropicSampler { .. } => {}
             // The rasterization sample count (`get_num_samples()`, the mask of a sample index):
             // the `SpecKey::SampleCount` constant, which the state's creation sets to its
             // `rasterSampleCount`, the count of every pass it draws in (`renders_into`).
@@ -889,6 +936,17 @@ fn draws(
         formatless,
         own_pixel,
         fetched,
+        inputs: pipeline
+            .layout
+            .sets
+            .iter()
+            .filter(|s| s.set == 0)
+            .flat_map(|s| &s.bindings)
+            .filter_map(|b| match b.source {
+                metal2vulkan::pipeline::BindingSource::InputAttachment(color) => Some(color),
+                _ => None,
+            })
+            .collect(),
         bicubic,
         levels,
         bindings,
@@ -1210,7 +1268,11 @@ impl RenderCompiled {
                     kind: RenderPipelineKind::SynthesizedStages,
                 }));
             };
-            let flags = vk::PipelineShaderStageCreateFlags::from_raw(stage.stage_flags.as_raw());
+            let mut flags = vk::PipelineShaderStageCreateFlags::from_raw(stage.stage_flags.as_raw());
+            // mapple (P7): no subgroup-size flags without subgroupSizeControl
+            if core.fallbacks.fixed_subgroup_size {
+                flags = vk::PipelineShaderStageCreateFlags::empty();
+            }
             let kind = vk::ShaderStageFlags::from_raw(stage.stage.as_raw());
             let info = vk::ShaderModuleCreateInfo::default().code(&words);
             // SAFETY: the words are the translator's SPIR-V with its constants fixed, valid where
@@ -1285,7 +1347,11 @@ impl RenderCompiled {
         let named = (self.named.as_ref()).map(|(list, named)| (*list, named));
         let mut failed = None;
         for (class, main) in std::iter::once(primary).chain(named) {
-            match main.make_ahead(|| self.make(class, Raster::default())) {
+            // mapple (P4): a device of pipeline variants makes each at its first draw, by its baked state
+            if self.core.fallbacks.pipeline_variants {
+                continue;
+            }
+            match main.make_ahead(|| self.make(class, Raster::default(), None)) {
                 Ok(Some(nanos)) => self.core.counters.finished(nanos),
                 Ok(None) => {}
                 Err(error) => failed = failed.or(Some(error)),
@@ -1337,6 +1403,7 @@ impl RenderCompiled {
         &self,
         topology: vk::PrimitiveTopology,
         raster: Raster,
+        baked: Option<Baked>,
     ) -> Result<vk::Pipeline, Error> {
         use vk::PrimitiveTopology as T;
         let class = self.class(topology);
@@ -1346,21 +1413,37 @@ impl RenderCompiled {
             lines: raster.lines && polygons,
         };
         let counters = &self.core.counters;
+        // mapple (P4): a variant is found or made by its baked state alone
+        if let Some(b) = baked {
+            let mut later = lock(&self.later);
+            if let Some(&(.., made)) =
+                (later.iter()).find(|&&(c, r, k, _)| (c, r, k) == (class, raster, Some(b)))
+            {
+                return Ok(made);
+            }
+            let began = host_time();
+            let made = self.make(class, raster, Some(b))?;
+            later.push((class, raster, Some(b), made));
+            (self.core.counters).first_use_wait(FirstUse::Raster, host_time().saturating_sub(began));
+            return Ok(made);
+        }
         if polygons && raster == Raster::default() {
-            return (self.primary).pipeline(counters, || self.make(class, raster));
+            return (self.primary).pipeline(counters, || self.make(class, raster, None));
         }
         if let Some((list, named)) = &self.named {
             if (*list, raster) == (class, Raster::default()) {
-                return named.pipeline(counters, || self.make(class, raster));
+                return named.pipeline(counters, || self.make(class, raster, None));
             }
         }
         let mut later = lock(&self.later);
-        if let Some(&(.., made)) = (later.iter()).find(|&&(c, r, _)| (c, r) == (class, raster)) {
+        if let Some(&(.., made)) =
+            (later.iter()).find(|&&(c, r, k, _)| (c, r, k) == (class, raster, None))
+        {
             return Ok(made);
         }
         let began = host_time();
-        let made = self.make(class, raster)?;
-        later.push((class, raster, made));
+        let made = self.make(class, raster, None)?;
+        later.push((class, raster, None, made));
         let site = match (class, raster == Raster::default()) {
             (T::LINE_LIST, true) => FirstUse::Lines,
             (T::POINT_LIST, true) => FirstUse::Points,
@@ -1390,12 +1473,21 @@ impl RenderCompiled {
     /// `raster`, made through the device's pipeline data, rendering dynamically into the
     /// descriptor's attachment formats. A draw sets its own topology within the class as dynamic
     /// state. A patch list takes the translator's control points per patch.
-    fn make(&self, topology: vk::PrimitiveTopology, raster: Raster) -> Result<vk::Pipeline, Error> {
+    fn make(
+        &self,
+        topology: vk::PrimitiveTopology,
+        raster: Raster,
+        baked: Option<Baked>,
+    ) -> Result<vk::Pipeline, Error> {
         let core = &self.core;
         let fixed = &self.fixed;
         // A stage at the subgroup size the translator pins, as a kernel's is: one it pins none for
         // runs at the device's own size.
         let mut subgroups = subgroup_sizes(&self.stages);
+        // mapple (P7): without subgroupSizeControl no stage pins a subgroup size
+        if core.fallbacks.fixed_subgroup_size {
+            subgroups.iter_mut().for_each(|s| *s = None);
+        }
         let stages = stage_infos(&self.stages, &mut subgroups);
         let mut divided = vk::PipelineVertexInputDivisorStateCreateInfoKHR::default()
             .vertex_binding_divisors(&fixed.divisors);
@@ -1406,11 +1498,17 @@ impl RenderCompiled {
         if !fixed.divisors.is_empty() {
             vertex_input = vertex_input.push_next(&mut divided);
         }
-        let input_assembly = vk::PipelineInputAssemblyStateCreateInfo::default().topology(topology);
+        let mut input_assembly = vk::PipelineInputAssemblyStateCreateInfo::default().topology(topology);
+        if let Some(b) = baked {
+            input_assembly = input_assembly.topology(b.topology).primitive_restart_enable(b.restart);
+        }
         let tessellation = vk::PipelineTessellationStateCreateInfo::default()
             .patch_control_points(fixed.patch_control_points);
         // The draw sets its viewports and scissors with their count (`VIEWPORT_WITH_COUNT`).
-        let viewport = vk::PipelineViewportStateCreateInfo::default();
+        let mut viewport = vk::PipelineViewportStateCreateInfo::default();
+        if let Some(b) = baked {
+            viewport = viewport.viewport_count(b.viewports).scissor_count(b.viewports);
+        }
         // `Clamp` keeps what lies past the near and far planes and clamps its depth to the
         // viewport's range, as Vulkan's depth clamp does (`depthClamp`, Floor); `Lines` draws each
         // triangle's edges as lines 1 pixel wide (`fillModeNonSolid`, which the encoder asks of
@@ -1424,6 +1522,9 @@ impl RenderCompiled {
             .polygon_mode(polygon_mode)
             .rasterizer_discard_enable(fixed.discard)
             .line_width(1.0);
+        if let Some(b) = baked {
+            rasterization = rasterization.cull_mode(b.cull).front_face(b.front).depth_bias_enable(b.depth_bias);
+        }
         // Lines, of the line class or a triangle's edges under `Lines`, draw by Bresenham's rule,
         // Metal's (`bresenhamLines`, Floor), except under alpha to coverage or alpha to one, which
         // Vulkan's Bresenham mode does not take
@@ -1434,7 +1535,8 @@ impl RenderCompiled {
         let mut line = vk::PipelineRasterizationLineStateCreateInfoEXT::default()
             .line_rasterization_mode(vk::LineRasterizationModeEXT::BRESENHAM);
         let draws_lines = topology == vk::PrimitiveTopology::LINE_LIST || raster.lines;
-        if draws_lines && !lines_by_device_rule(fixed) {
+        // mapple: a device without bresenhamLines draws them by its own rule
+        if draws_lines && !lines_by_device_rule(fixed) && !core.fallbacks.device_lines {
             rasterization = rasterization.push_next(&mut line);
         }
         // The private sample mask, which the translator states (`GraphicsState::sample_mask`)
@@ -1451,7 +1553,23 @@ impl RenderCompiled {
         if let Some(words) = &words {
             multisample = multisample.sample_mask(&words[..count.min(words.len())]);
         }
-        let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default();
+        let mut depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default();
+        if let Some(b) = baked {
+            let face = |(fail, pass, depth_fail, compare): (vk::StencilOp, vk::StencilOp, vk::StencilOp, vk::CompareOp)| {
+                vk::StencilOpState::default()
+                    .fail_op(fail)
+                    .pass_op(pass)
+                    .depth_fail_op(depth_fail)
+                    .compare_op(compare)
+            };
+            depth_stencil = depth_stencil
+                .depth_test_enable(b.depth_test)
+                .depth_write_enable(b.depth_write)
+                .depth_compare_op(b.depth_compare)
+                .stencil_test_enable(b.stencil_test)
+                .front(face(b.stencil_ops[0]))
+                .back(face(b.stencil_ops[1]));
+        }
         let mut blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&fixed.blends);
         if let Some(op) = fixed.logic_op {
             blend = blend.logic_op_enable(true).logic_op(op);
@@ -1460,21 +1578,21 @@ impl RenderCompiled {
         // at each bind: a static discard would leave the fragment shader and output state out of
         // the pipeline, its attachment formats and the dynamic depth, stencil and blend state above
         // with them, which every draw records and its pass renders into.
-        let states: Vec<vk::DynamicState> = (DYNAMIC.iter().copied())
-            .chain(
-                fixed
-                    .discard
-                    .then_some(vk::DynamicState::RASTERIZER_DISCARD_ENABLE),
-            )
-            .collect();
+        let states: Vec<vk::DynamicState> = match baked {
+            // mapple (P4): a variant takes Vulkan 1.0's dynamic states alone, and its discard as static state
+            Some(_) => DYNAMIC_1_0.to_vec(),
+            None => (DYNAMIC.iter().copied())
+                .chain(
+                    fixed
+                        .discard
+                        .then_some(vk::DynamicState::RASTERIZER_DISCARD_ENABLE),
+                )
+                .collect(),
+        };
         let dynamic_states = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&states);
-        let mut rendering = vk::PipelineRenderingCreateInfo::default()
-            .color_attachment_formats(&fixed.colors)
-            .depth_attachment_format(fixed.depth)
-            .stencil_attachment_format(fixed.stencil);
-        let mut info = vk::GraphicsPipelineCreateInfo::default()
-            .flags(self.flags)
-            .push_next(&mut rendering)
+        let rendering = crate::render_pass::compatible(core, &fixed.colors, fixed.depth, fixed.stencil, fixed.samples)?;
+        let mut info = vk::GraphicsPipelineCreateInfo::default().flags(self.flags)
+            .render_pass(rendering.raw)
             .stages(&stages)
             .vertex_input_state(&vertex_input)
             .input_assembly_state(&input_assembly)

@@ -56,7 +56,38 @@ public:
 	void haltCPU(void) APPLE_KEXT_OVERRIDE;
 	void signalCPU(IOCPU *target) APPLE_KEXT_OVERRIDE;
 	const OSSymbol *getCPUName(void) APPLE_KEXT_OVERRIDE;
+	void selfTest(void);
 };
+
+/*
+ * Per-core speed check, on every core as it enters initCPU (devonn: with cpus=6 SpringBoard crawled through dyld,
+ * with cpus=1 it did not). An ALU loop (clock speed) and a loop over a 16 KiB buffer (whether this core's data
+ * cache is on), in timebase ticks, with SCTLR_EL1 (C bit 2, I bit 12, M bit 0) and the core's MIDR. The boot core's
+ * line is the reference: a secondary that is much slower on the memory loop runs uncached.
+ */
+static uint64_t mapple_cpu_testbuf[2048] __attribute__((aligned(64)));
+
+void
+MappleCPU::selfTest(void)
+{
+	uint64_t t0 = mach_absolute_time();
+	uint64_t a = 1, b = 3;
+	for (uint32_t i = 0; i < 1000000; i++) {
+		a = a * b + i;
+		__asm__ volatile("" : "+r"(a));
+	}
+	uint64_t t1 = mach_absolute_time();
+	uint64_t sum = 0;
+	for (uint32_t pass = 0; pass < 64; pass++) {
+		for (uint32_t i = 0; i < 2048; i++) {
+			sum += ((volatile uint64_t *)mapple_cpu_testbuf)[i];
+		}
+	}
+	uint64_t t2 = mach_absolute_time();
+	kprintf("CPU: cpu=%u speed: alu %llu ticks, mem %llu ticks, sctlr 0x%llx midr 0x%x (%llx)\n", getCPUNumber(),
+	    t1 - t0, t2 - t1, __builtin_arm_rsr64("SCTLR_EL1"), (uint32_t)__builtin_arm_rsr64("MIDR_EL1"),
+	    (a ^ sum) & 1);
+}
 
 OSDefineMetaClassAndStructors(MappleCPU, IOCPU);
 
@@ -206,6 +237,7 @@ MappleCPU::initCPU(bool boot)
 	 * Waiting here with DAIF.I set would deadlock every secondary. */
 	signalCPU(this);
 	setCPUState(kIOCPUStateRunning);
+	selfTest();
 	kprintf("CPU: cpu=%u entered initCPU mpidr=0x%llx EL%llu IRQs=%u\n",
 	    getCPUNumber(), __builtin_arm_rsr64("MPIDR_EL1") & 0xffffULL,
 	    __builtin_arm_rsr64("CurrentEL") >> 2, ml_get_interrupts_enabled());

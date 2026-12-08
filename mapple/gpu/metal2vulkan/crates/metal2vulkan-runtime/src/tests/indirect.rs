@@ -74,6 +74,7 @@ fn draws(fields: Vec<(DrawPlace, usize, FieldValue)>) -> Draws {
         formatless: Vec::new(),
         own_pixel: Vec::new(),
         fetched: Vec::new(),
+        inputs: Vec::new(),
         bicubic: Vec::new(),
         levels: Vec::new(),
         bindings: Vec::new(),
@@ -1469,7 +1470,7 @@ mod on_device {
             let compiled = &state.inner.compiled;
             let pipeline = ok(
                 name,
-                compiled.pipeline(vk::PrimitiveTopology::TRIANGLE_LIST, Raster::default()),
+                compiled.pipeline(vk::PrimitiveTopology::TRIANGLE_LIST, Raster::default(), None),
             );
             let layout =
                 |vertex, fragment| IndirectDrawLayout::new(vertex, fragment).expect("a layout");
@@ -1481,7 +1482,7 @@ mod on_device {
             };
             let other = ok(
                 name,
-                compiled.pipeline(vk::PrimitiveTopology::TRIANGLE_LIST, clamped),
+                compiled.pipeline(vk::PrimitiveTopology::TRIANGLE_LIST, clamped, None),
             );
             let before = indirect.held().1;
             ok(
@@ -1558,7 +1559,7 @@ mod on_device {
             let pipeline = ok(
                 name,
                 (state.inner.compiled)
-                    .pipeline(vk::PrimitiveTopology::TRIANGLE_LIST, Raster::default()),
+                    .pipeline(vk::PrimitiveTopology::TRIANGLE_LIST, Raster::default(), None),
             );
             let layout = IndirectDrawLayout::new(31, 31).expect("a layout");
             let room = core.translator.profile().push_window() / 8 - 1;
@@ -1615,7 +1616,7 @@ mod on_device {
                 let compiled = &state.inner.compiled;
                 let pipeline = ok(
                     name,
-                    compiled.pipeline(vk::PrimitiveTopology::TRIANGLE_LIST, Raster::default()),
+                    compiled.pipeline(vk::PrimitiveTopology::TRIANGLE_LIST, Raster::default(), None),
                 );
                 let layout = IndirectDrawLayout::new(3, 1).expect("a layout");
                 let shape = |capacity| {

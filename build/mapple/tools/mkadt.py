@@ -2,6 +2,7 @@
 """Build the Apple Device Tree an Open Mapple kernel boots with.
 
 Usage:  mkadt.py OUT.adt --soc=SOC.py --device=ADT.py [--dump] [--ufs] [--haptics|--audio] [--torch] [--camera]
+        [--bootargs='NAME=VALUE ...']
                  [--resize] [--canvas=WxH]
 The identity is this line's iPhone (release 1: the iPhone X, D22AP); SOC.py (tools/soc/) gives the SoC's blocks and
 the names its kernel line matches; ADT.py (the device repository's) gives the phone's RAM, framebuffer, synthetic ECID,
@@ -92,7 +93,8 @@ SOC_KEYS = ('NAMES', 'ROOT_COMPAT', 'GICD', 'GICR', 'TIMEBASE', 'VTIMER_INTID', 
 DEVICE_KEYS = ('RAM', 'FB', 'ECID', 'PRODUCT_NAME', 'DISPLAY_GAMUT', 'ABOUT', 'devices')
 
 
-def build(soc, dev, seed=None, ufs=False, audio=False, haptics=False, torch=False, camera=False, resize=False):
+def build(soc, dev, seed=None, ufs=False, audio=False, haptics=False, torch=False, camera=False, resize=False,
+          bootargs=''):
     """ufs: the /<ufs> node, the UFS host the phone's boot loader leaves running; without it the kernel never touches
     storage. audio, haptics, torch, camera: the device's optional parts (device.conf's adt flags)."""
     names = soc.NAMES
@@ -110,6 +112,9 @@ def build(soc, dev, seed=None, ufs=False, audio=False, haptics=False, torch=Fals
         ('dram-base', u64(phys_base)),
         ('dram-size', u64(mem_size)),
         ('random-seed', seed),
+    # the device's default boot-args (device.conf adt_bootargs, --bootargs=): the kernel reads a name here when the
+    # command line (607 characters) does not have it (pexpert/gen/bootargs.c)
+    ] + ([('mapple-boot-args', cstr(bootargs))] if bootargs else []) + [
         ('debug-enabled', u32(1)),
         ('embedded-panic-log-size', u32(PANIC_LOG_SIZE)),
         # --resize (device.conf's resize): the display pipe's resizer shows the whole picture at its own aspect under a
@@ -154,6 +159,10 @@ def build(soc, dev, seed=None, ufs=False, audio=False, haptics=False, torch=Fals
         # The SoC's watchdog (TOPRGU), where the kernel's restart writes its software reset (MapplePlatformExpert.cpp,
         # usb_link.c); without it the kernel keeps MT6781's 0x10007000.
         *((('mapple-toprgu', u64(soc.TOPRGU)),) if getattr(soc, 'TOPRGU', None) else ()),
+        # The Mapple link's USB controller (usb_link.c): MUSB, T-PHY u2 port, clock gate block (u64 each), then four
+        # u32 offsets of gate status words in that block for its probe. Without it the kernel uses MT6781's addresses,
+        # and only when there is no mapple-toprgu either (another SoC's ADT without this keeps the link off).
+        *((('mapple-usb', u64(*soc.USB[:3]) + u32(*soc.USB[3])),) if getattr(soc, 'USB', None) else ()),
     ], [node('memory-map', [ph()]),
         # Local boot policy (kern_csr.c): SIP relaxed like `csrutil disable`
         # (lp-sip0: untrusted kexts, unrestricted FS, task_for_pid, kernel
@@ -261,6 +270,12 @@ def build(soc, dev, seed=None, ufs=False, audio=False, haptics=False, torch=Fals
     # The device file's PRODUCT_NAME, and DISPLAY_GAMUT: the iPhone X says P3, and CoreAnimation then composes in
     # extended-range 10-bit formats (w30r/w40a); a panel shown as 8-bit BGRA says sRGB (AppleCLCD also converts XR10).
     over = {'product-name': cstr(dev.PRODUCT_NAME), 'artwork-display-gamut': cstr(dev.DISPLAY_GAMUT)}
+    baseband = []
+    chipset = getattr(dev, 'BASEBAND_CHIPSET', None)
+    if chipset:
+        over['baseband-chipset'] = cstr(chipset)
+        baseband.append(node('baseband', [ph(), ('device_type', cstr('baseband')),
+                                          ('compatible', cstr('mediatek,' + chipset))]))
     if product_props:
         product_props = [(k, over.get(k, v)) for k, v in product_props]
     # --haptics (no hardware: for the audio plug-in alone), and --audio with it: /product/haptics as the iPhone X has it. MobileGestalt's DeviceSupportsClosedLoopHaptics comes from it,
@@ -295,14 +310,14 @@ def build(soc, dev, seed=None, ufs=False, audio=False, haptics=False, torch=Fals
         ('manufacturer', cstr('Apple Inc.')),
         ('#address-cells', u32(2)),
         ('#size-cells', u32(2)),
-    ] + identity, [chosen, defaults, cpus, arm_io, fbcon, buttons, pram] + product + ([ufs_node] if ufs else []))
+    ] + identity, [chosen, defaults, cpus, arm_io, fbcon, buttons, pram] + product + baseband + ([ufs_node] if ufs else []))
 
 
 if __name__ == '__main__':
     opts, bools = {}, set()
     for a in sys.argv[2:]:
         k, eq, v = a.partition('=')
-        if k in ('--soc', '--device', '--canvas') and eq:
+        if k in ('--soc', '--device', '--canvas', '--bootargs') and eq:
             opts[k] = v
         elif a in ('--dump', '--ufs', '--audio', '--haptics', '--torch', '--camera', '--resize'):
             bools.add(a)
@@ -321,7 +336,8 @@ if __name__ == '__main__':
     if 'region' not in dev.ABOUT:
         sys.exit(f'mkadt.py: {opts["--device"]}: ABOUT region is missing')
     root = build(soc, dev, ufs='--ufs' in bools, audio='--audio' in bools, haptics='--haptics' in bools,
-                 torch='--torch' in bools, camera='--camera' in bools, resize='--resize' in bools)
+                 torch='--torch' in bools, camera='--camera' in bools, resize='--resize' in bools,
+                 bootargs=' '.join(opts.get('--bootargs', '').split()))
     blob = adt.serialize(root)
     open(sys.argv[1], 'wb').write(blob)
     if '--dump' in bools:

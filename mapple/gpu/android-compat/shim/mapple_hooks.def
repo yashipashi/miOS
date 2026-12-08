@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// W(name): bionic `name` is implemented by `bionic_name` in shim/. WD(name, fn): implemented by `fn`.
+// Variadic ones point at the AAPCS64 trampolines in shim/aapcs_variadic.S.
+
+// errno and data symbols
+WD(__errno, bionic___errno)
+WD(stdin, bionic_stdin_var)
+WD(stdout, bionic_stdout_var)
+WD(stderr, bionic_stderr_var)
+WD(environ, bionic_environ_var)
+// fortify
+W(__stack_chk_fail) W(__memcpy_chk) W(__memset_chk) W(__strlen_chk) W(__strcpy_chk) W(__strncpy_chk)
+W(__strncpy_chk2) W(__strrchr_chk) W(__read_chk) W(__write_chk) W(__fwrite_chk)
+W(__vsnprintf_chk) W(__vsprintf_chk)
+// printf / scanf family (variadic trampolines and AAPCS va_list entry points)
+W(printf) W(fprintf) W(sprintf) W(snprintf) W(sscanf) W(swprintf) W(syslog)
+WD(vsnprintf, bionic_vsnprintf_p) WD(vsprintf, bionic_vsprintf_p) WD(vfprintf, bionic_vfprintf_p)
+WD(vprintf, bionic_vprintf_p) WD(vasprintf, bionic_vasprintf_p) WD(vsscanf, bionic_vsscanf_p)
+WD(vswprintf, bionic_vswprintf_p) WD(vsyslog, bionic_vsyslog_p)
+// files, devices
+W(open) W(__open_2) W(close) W(ioctl) W(fcntl) W(read) W(write) W(pread) W(lseek) WD(lseek64, bionic_lseek)
+W(dup) W(dup2) W(stat) W(lstat) W(fstat) W(access) W(mkdir) W(unlink) W(remove) W(readlink) W(realpath) W(fopen)
+W(mmap) W(munmap) W(mallinfo)
+// time, system
+W(gettimeofday) W(clock_gettime) W(clock_nanosleep) W(sysconf) W(uname) W(getrlimit) W(setrlimit) W(gettid)
+W(getpagesize) W(getauxval)
+W(sched_setaffinity) W(kill)
+// signals
+W(sigemptyset) W(sigfillset) W(pthread_sigmask) W(sigaction) W(strsignal)
+// strerror
+W(strerror) W(__gnu_strerror_r)
+// processes
+W(fork) W(execv) W(execve) W(execl) W(posix_spawn) W(posix_spawn_file_actions_init)
+W(posix_spawn_file_actions_destroy) W(posix_spawn_file_actions_addopen) W(posix_spawn_file_actions_adddup2)
+W(wait) W(waitpid)
+// sockets, syslog
+W(socket) W(connect) W(bind) W(listen) W(accept) W(getsockopt) W(setsockopt) W(sendmsg) W(recvmsg)
+W(openlog) W(closelog)
+// dynamic linking: the libhybris linker
+W(dlopen) W(dlsym) W(dlclose) W(dlerror) W(android_load_sphal_library)
+// C++ runtime support in libc
+W(__cxa_atexit) W(__cxa_finalize) W(__cxa_thread_atexit_impl) W(android_set_abort_message)
+// Itanium unwinder: our hidden copy of LLVM libunwind (third_party/libunwind, shim/elf_unwind.c)
+WD(_Unwind_RaiseException, _Unwind_RaiseException) WD(_Unwind_Resume, _Unwind_Resume)
+WD(_Unwind_DeleteException, _Unwind_DeleteException) WD(_Unwind_GetIP, _Unwind_GetIP)
+WD(_Unwind_GetLanguageSpecificData, _Unwind_GetLanguageSpecificData)
+WD(_Unwind_GetRegionStart, _Unwind_GetRegionStart) WD(_Unwind_SetGR, _Unwind_SetGR) WD(_Unwind_SetIP, _Unwind_SetIP)
+WD(_Unwind_GetGR, _Unwind_GetGR) WD(_Unwind_GetIPInfo, _Unwind_GetIPInfo) WD(_Unwind_GetCFA, _Unwind_GetCFA)
+WD(_Unwind_Backtrace, _Unwind_Backtrace) WD(_Unwind_ForcedUnwind, _Unwind_ForcedUnwind)
+WD(_Unwind_Resume_or_Rethrow, _Unwind_Resume_or_Rethrow) WD(_Unwind_FindEnclosingFunction, _Unwind_FindEnclosingFunction)
+// locale, multibyte, long double
+W(setlocale) W(newlocale) W(__ctype_get_mb_cur_max) W(mbrtowc) W(mbrlen) W(wcrtomb) W(mbsrtowcs) W(mbsnrtowcs)
+W(wcsnrtombs) W(strtold) W(strtold_l) W(wcstold)
+// pthread objects that are smaller in bionic than in Darwin
+W(pthread_key_create) W(pthread_key_delete) W(pthread_getspecific) W(pthread_setspecific) W(pthread_once)
+W(pthread_mutex_init) W(pthread_mutex_destroy) W(pthread_mutex_lock) W(pthread_mutex_unlock)
+W(pthread_mutex_trylock) W(pthread_mutex_timedlock) W(pthread_mutex_lock_timeout_np)
+W(pthread_mutexattr_init) W(pthread_mutexattr_destroy) W(pthread_mutexattr_settype) W(pthread_mutexattr_gettype)
+W(pthread_mutexattr_setpshared) W(pthread_mutexattr_getpshared) W(pthread_condattr_init)
+W(pthread_condattr_destroy) W(pthread_condattr_setclock) W(pthread_condattr_setpshared)
+W(pthread_condattr_getclock) W(pthread_condattr_getpshared)
+W(pthread_cond_init) W(pthread_cond_destroy) W(pthread_cond_signal) W(pthread_cond_broadcast)
+W(pthread_cond_wait) W(pthread_cond_timedwait) W(pthread_cond_clockwait)
+W(pthread_cond_timedwait_relative_np) W(pthread_cond_timedwait_monotonic_np)
+WD(pthread_cond_timedwait_monotonic, bionic_pthread_cond_timedwait_monotonic_np)
+// liblog
+W(__android_log_print) WD(__android_log_vprint, bionic_android_log_vprint_p)
+WD(__android_log_write, bionic_android_log_write) WD(__android_log_is_loggable, bionic_android_log_is_loggable)
+// libnativewindow
+W(AHardwareBuffer_allocate) W(AHardwareBuffer_createFromHandle) W(AHardwareBuffer_acquire)
+W(AHardwareBuffer_release) W(AHardwareBuffer_describe) W(AHardwareBuffer_getNativeHandle)
+// libsync, libEGL, libutils
+W(sync_wait) W(sync_merge) W(eglGetProcAddress) W(__system_property_get)
+WD(_ZN7android9CallStackC1EPKci, bionic_CallStack_ctor) WD(_ZN7android9CallStackD1Ev, bionic_CallStack_dtor)
+// MediaTek helpers
+W(g_gpud_context) W(gpudInitialize) W(gpudIsEnabled)
+WD(gpudAuxShowConversionStatus, bionic_gpud_noop) WD(gpudVkDumpAllocateMemory, bionic_gpud_noop)
+WD(gpudVkHackCreateDevice, bionic_gpud_noop) WD(gpudVkHackCreateInstance, bionic_gpud_noop)
+WD(gpudVkHackGetPhysicalDeviceProperties, bionic_gpud_noop)
+WD(gpudVkHackGetPhysicalDeviceProperties2, bionic_gpud_noop)
+WD(gpudVkHackGetPhysicalDeviceQueueFamilyProperties, bionic_gpud_noop)
+WD(gpudVkHackGetPhysicalDeviceQueueFamilyProperties2, bionic_gpud_noop)
+WD(GpuAuxCheckAuxPath, bionic_gpuaux_noop) WD(GpuAuxCreateContext, bionic_gpuaux_noop)
+WD(GpuAuxDestoryContext, bionic_gpuaux_noop) WD(GpuAuxDoConversionIfNeed, bionic_gpuaux_noop)
+WD(GpuAuxGetCurrentAuxBuffer, bionic_gpuaux_noop) WD(GpuAuxGetCurrentIdx, bionic_gpuaux_noop)
+WD(GpuAuxPrepareBuffer, bionic_gpuaux_noop)
+// libPVRMtkutils (served, not loaded)
+W(MTKLogPrintf) W(MTK_IsLowRamDevice) W(MTK_Is512RamDevice) W(MTK_IsVKAUXEnabled)
+WD(mtk_gralloc_get_module, bionic_hw_get_module) WD(MTKDebugDumpStack, bionic_mtk_noop)
+WD(MTK_CheckProcessName, bionic_mtk_noop) WD(mtk_set_alloc_no_fbc, bionic_mtk_noop)
+// GL closure: MediaTek GPU-debug (gpud) GL hooks are gated off by g_gpud_context; GED (DVFS hints, sw vsync) and
+// gralloc_extra are absent (DESIGN.md M4 replaces gralloc); zlib and libm extras are real.
+W(MTKGetProcessName) W(__strchr_chk) W(sincosf) W(sync_file_info) W(compressBound) W(compress2) W(uncompress)
+WD(MTK_getThreadCmdline, bionic_mtk_noop) WD(MTK_report_appiot_issue_cb, bionic_mtk_noop)
+WD(GpuAuxDoConversionIfNeedV2, bionic_gpuaux_noop) WD(GpuAuxGetAuxOutFormat, bionic_gpuaux_noop)
+WD(ged_create, bionic_mtk_noop) WD(ged_destroy, bionic_mtk_noop) WD(ged_event_notify, bionic_mtk_noop)
+WD(ged_gpu_hint_cpu, bionic_mtk_noop) WD(ged_swd_create, bionic_mtk_noop) WD(ged_swd_destroy, bionic_mtk_noop)
+WD(ged_swd_push_fence, bionic_mtk_noop)
+// gralloc_extra symbols come from the authentic helper ELF.
+WD(gpudIsGlBindFramebufferDumpEnabled, bionic_gpud_noop) WD(gpudGlShowCurrentContext, bionic_gpud_noop)
+WD(gpudGlDumpBindFramebuffer, bionic_gpud_noop) WD(gpudGlDumpCompressedTexImage2D, bionic_gpud_noop)
+WD(gpudGlDumpCompressedTexImage3D, bionic_gpud_noop) WD(gpudGlDumpCompressedTexSubImage2D, bionic_gpud_noop)
+WD(gpudGlDumpCopyTexImage2D, bionic_gpud_noop) WD(gpudGlDumpCopyTexSubImage2D, bionic_gpud_noop)
+WD(gpudGlDumpCopyTexSubImage3D, bionic_gpud_noop) WD(gpudGlDumpEGLImageTargetTexture2DOES, bionic_gpud_noop)
+WD(gpudGlDumpPresentFrame, bionic_gpud_noop) WD(gpudGlDumpReadPixels, bionic_gpud_noop)
+WD(gpudGlDumpStateError, bionic_gpud_noop) WD(gpudGlDumpTexImage2D, bionic_gpud_noop)
+WD(gpudGlDumpTexImage3D, bionic_gpud_noop) WD(gpudGlDumpTexSubImage2D, bionic_gpud_noop)
+WD(gpudGlDumpTexSubImage3D, bionic_gpud_noop) WD(gpudGlHackClear, bionic_gpud_noop)
+WD(gpudGlHackClearColor, bionic_gpud_noop) WD(gpudGlHackClearDepthf, bionic_gpud_noop)
+WD(gpudGlHackClearStencil, bionic_gpud_noop) WD(gpudGlHackGetString, bionic_gpud_noop)
+WD(gpudGlHackOrDumpShaderSource, bionic_gpud_noop) WD(gpudGlHackPolygonOffset, bionic_gpud_noop)
+WD(gpudGlHackScissor, bionic_gpud_noop) WD(gpudGlHackUseProgram, bionic_gpud_noop)
+WD(gpudGlHackViewport, bionic_gpud_noop)
+// Optional gralloc diagnostics have no allocation or capability result.
+WD(gpudGrallocDumpAllocInfo, bionic_gpud_noop) WD(gpudFBCDisable, bionic_gpud_noop)
+
+// Native gralloc / dma-heap ABI. Allocation and handles remain the real HAL's.
+W(hw_get_module) W(property_get) W(property_get_int32) W(__strlcpy_chk)
+W(CreateDmabufHeapBufferAllocator) W(FreeDmabufHeapBufferAllocator) W(DmabufHeapAlloc)
+WD(_ZN15BufferAllocator15CheckIonSupportEv, bionic_no_ion)
+W(ion_import) W(ion_free) W(ion_close)
+WD(ion_open, bionic_native_unavailable) WD(ion_alloc, bionic_ion_unsupported)
+WD(ion_custom_ioctl, bionic_ion_unsupported)
+WD(ged_dmabuf_set_name, bionic_native_unavailable) WD(ged_ge_get, bionic_native_unavailable)
+WD(ged_ge_query, bionic_native_unavailable) WD(ged_ge_set, bionic_native_unavailable)
+WD(ged_ge_alloc, bionic_native_unavailable)
+WD(_ZN7android9CallStackC1Ev, bionic_CallStack_ctor)
+WD(_ZN7android9CallStack6updateEii, bionic_mtk_noop)
+WD(_ZNK7android9CallStack3logEPKc19android_LogPriorityS2_, bionic_mtk_noop)

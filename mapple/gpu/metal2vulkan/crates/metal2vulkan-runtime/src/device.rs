@@ -243,6 +243,8 @@ fn role(core: &Arc<Core>) -> Role {
 pub(crate) struct Core {
     pub(crate) instance: Instance,
     pub(crate) physical: vk::PhysicalDevice,
+    /// Whether this physical device reports `VkFormatProperties3`.
+    format_feature_flags2: bool,
     pub(crate) device: ash::Device,
     /// The family of the runtime's queues, which ownership transfers name as the device's own.
     pub(crate) family: u32,
@@ -260,6 +262,9 @@ pub(crate) struct Core {
     pub(crate) ticks: Ticks,
     /// `VK_EXT_calibrated_timestamps`, the floor's: the GPU's clock read with the host's.
     pub(crate) calibrated: ash::ext::calibrated_timestamps::Device,
+    /// mapple: the lower floor's fallbacks for this device (`crate::pvr_floor`), all false at the upstream floor.
+    pub(crate) fallbacks: crate::pvr_floor::Fallbacks,
+    /// mapple (P3): the render passes and framebuffers of the dynamic-rendering fallback.
     /// Device creation enabled the attachment feedback loop (`floor::Capabilities::feedback_loop`):
     /// every render pipeline takes its colour flag, and a draw reads an attachment of its pass
     /// with the image in the feedback layout.
@@ -344,6 +349,8 @@ pub(crate) struct Core {
     /// The one pipeline layout of every pipeline: the empty set 0, set 1, and the push window
     /// over every stage, the translator's `DeviceProfile::push_window` bytes.
     pub(crate) layout: vk::PipelineLayout,
+    pub(crate) render_passes: crate::render_pass::PassCache,
+    pub(crate) input_pools: crate::input_sets::Pools,
     /// Set 1: the texture and sampler arrays, and the grants of their indices.
     pub(crate) arrays: Arrays,
     /// The sampler states' device samplers, shared by create info.
@@ -528,6 +535,7 @@ impl Device {
             Some(described) => described(description),
             None => description,
         };
+        let format_feature_flags2 = description.has_format_feature_flags2();
         let translator =
             (metal2vulkan::device::Device::from_queries(description, DevicePolicy::default()))
                 .map_err(Error::translation)?;
@@ -546,6 +554,7 @@ impl Device {
         // SAFETY: as for the floor check.
         let (enabled_features, consumer_features) =
             unsafe { consumer_features(vk_instance, raw, &capabilities, &options.features) };
+        let enabled_features_copy = enabled_features;
         let floor::Features {
             core,
             mut vulkan11,
@@ -584,13 +593,29 @@ impl Device {
             sparse_binding: core.sparse_binding | vk::Bool32::from(sparse),
             ..core
         };
-        let mut features = vk::PhysicalDeviceFeatures2::default()
-            .features(core)
-            .push_next(&mut vulkan11)
-            .push_next(&mut vulkan12)
-            .push_next(&mut vulkan13)
-            .push_next(&mut robustness2)
-            .push_next(&mut line_rasterization);
+        // mapple: a lower-floor (Vulkan 1.1) device takes its extensions' feature structures in place of the
+        // 1.1/1.2/1.3 ones (spliced in below), and robustness2 only where it has it
+        let fallbacks = capabilities.fallbacks;
+        crate::pvr_floor::NO_NULL_DESCRIPTORS
+            .store(fallbacks.null_descriptors, std::sync::atomic::Ordering::Relaxed);
+        // Off: on the PowerVR polling saved the spin's CPU but completions were seen ~3 ms later (the
+        // driver's timeline appears to advance inside its own wait). M2V_POLLED_WAITS=1 to try it.
+        crate::pvr_floor::POLLED_SEMAPHORE_WAITS.store(
+            fallbacks.promoted_commands && std::env::var_os("M2V_POLLED_WAITS").is_some(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        let mut promoted = crate::pvr_floor::PromotedEnables::from_features(&enabled_features_copy);
+        let mut features = vk::PhysicalDeviceFeatures2::default().features(core);
+        if !fallbacks.promoted_commands {
+            features = features
+                .push_next(&mut vulkan11)
+                .push_next(&mut vulkan12)
+                .push_next(&mut vulkan13);
+        }
+        if !fallbacks.null_descriptors {
+            features = features.push_next(&mut robustness2);
+        }
+        features = features.push_next(&mut line_rasterization);
         // An optional extension's structure goes in only where the extension is enabled.
         let enabled = |name: &std::ffi::CStr| capabilities.extensions.contains(&name);
         if enabled(ash::khr::shader_maximal_reconvergence::NAME) {
@@ -656,11 +681,27 @@ impl Device {
             .push_next(&mut features);
         // SAFETY: `info.p_next` heads the floor's chain, and the links live through the call.
         info.p_next = unsafe { extension::chain(info.p_next, &mut links) };
+        if fallbacks.promoted_commands {
+            let on = |name: &std::ffi::CStr| capabilities.extensions.contains(&name);
+            // SAFETY: `promoted` lives, unmoved, through vkCreateDevice.
+            info.p_next = unsafe { promoted.chain(&on, info.p_next as *mut std::ffi::c_void) };
+        }
         // SAFETY: `info` and everything it points to live through the call; the floor checked
         // that the device offers every feature and extension of its own it enables, and
         // `extension::choose` that it offers each of the consumer's and its features.
-        let device = unsafe { vk_instance.create_device(raw, &info, None) }
-            .map_err(Error::vulkan("vkCreateDevice"))?;
+        let device = if fallbacks.promoted_commands {
+            // mapple: load the core 1.2/1.3 commands through their KHR/EXT names (pvr_floor::load_device)
+            let mut handle = vk::Device::null();
+            // SAFETY: as above.
+            unsafe { (vk_instance.fp_v1_0().create_device)(raw, &info, std::ptr::null(), &mut handle) }
+                .result()
+                .map_err(Error::vulkan("vkCreateDevice"))?;
+            // SAFETY: the device was made from `vk_instance` just now.
+            unsafe { crate::pvr_floor::load_device(vk_instance, handle) }
+        } else {
+            unsafe { vk_instance.create_device(raw, &info, None) }
+                .map_err(Error::vulkan("vkCreateDevice"))?
+        };
         // The layouts its commands name, where a test records them (`tests::layouts`).
         // SAFETY: the device was made from `vk_instance` just now, and nothing has used it.
         #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
@@ -669,13 +710,28 @@ impl Device {
         let mut vulkan11 = vk::PhysicalDeviceVulkan11Properties::default();
         let mut vulkan12 = vk::PhysicalDeviceVulkan12Properties::default();
         let mut vulkan13 = vk::PhysicalDeviceVulkan13Properties::default();
-        let mut properties = vk::PhysicalDeviceProperties2::default()
-            .push_next(&mut vulkan11)
-            .push_next(&mut vulkan12)
-            .push_next(&mut vulkan13);
-        // SAFETY: as for the floor check; the device is Vulkan 1.3, which defines the three
-        // structures.
-        unsafe { vk_instance.get_physical_device_properties2(raw, &mut properties) };
+        let mut properties = vk::PhysicalDeviceProperties2::default();
+        if fallbacks.promoted_commands {
+            // SAFETY: as for the floor check; only 1.1 core and listed extensions' structures.
+            properties.properties.limits = unsafe {
+                crate::pvr_floor::promoted_properties(
+                    vk_instance,
+                    raw,
+                    &capabilities.extensions,
+                    &mut vulkan11,
+                    &mut vulkan12,
+                    &mut vulkan13,
+                )
+            };
+        } else {
+            properties = properties
+                .push_next(&mut vulkan11)
+                .push_next(&mut vulkan12)
+                .push_next(&mut vulkan13);
+            // SAFETY: as for the floor check; the device is Vulkan 1.3, which defines the three
+            // structures.
+            unsafe { vk_instance.get_physical_device_properties2(raw, &mut properties) };
+        }
         answer(&mut properties.properties.limits);
         let max_allocations = properties.properties.limits.max_memory_allocation_count;
         let granularity = properties.properties.limits.buffer_image_granularity;
@@ -689,8 +745,8 @@ impl Device {
         let window = translator.profile().push_window();
         // SAFETY: the device was made from `raw` with `capabilities.features`, the family is its
         // queues' family, and its push limit holds the window.
-        let made = unsafe { objects(&device, &capabilities, &counters, window) };
-        let (memory_types, done, arrays, layout) = match made {
+        let made = unsafe { objects(&device, &capabilities, &counters, window, properties.properties.limits) };
+        let ((memory_types, alignment), done, arrays, layout) = match made {
             Ok(made) => made,
             Err(error) => {
                 // SAFETY: nothing made from the device is left.
@@ -729,6 +785,7 @@ impl Device {
         #[cfg(unix)]
         let imports = imports.with_sparse(
             &device,
+            capabilities.fallbacks.no_maintenance4,
             sparse.then_some(properties.properties.limits.sparse_address_space_size),
         );
         // SAFETY: as above.
@@ -786,7 +843,6 @@ impl Device {
             .fold(0, |bits, (index, _)| bits | 1 << index);
 
         let work = Work::new();
-        let alignment = memory::buffer_alignment(&device);
         let pool = Pool::new(
             options.block_mappings,
             counters.clone(),
@@ -798,6 +854,7 @@ impl Device {
         let core = Arc::new(Core {
             instance,
             physical: raw,
+            format_feature_flags2,
             device,
             family,
             extensions,
@@ -809,6 +866,7 @@ impl Device {
             counters,
             ticks,
             calibrated,
+            fallbacks,
             feedback_loop: capabilities.feedback_loop,
             fault,
             indirect,
@@ -843,10 +901,12 @@ impl Device {
             work,
             done,
             reaper: Reaper::new(),
-            stamps: StampPools::new(),
+            stamps: StampPools::new(!capabilities.fallbacks.untimed_queue),
             occlusion: OcclusionPools::new(),
             layout,
             arrays,
+            render_passes: crate::render_pass::PassCache::default(),
+            input_pools: crate::input_sets::Pools::default(),
             samplers: Mutex::new(SamplerTable::new(sampler_cap)),
             constexprs: Mutex::new(HashMap::new()),
             linear_alignments: Mutex::new(HashMap::new()),
@@ -1222,6 +1282,14 @@ fn spawn(name: &str, core: &Arc<Core>, role: Role, body: fn(Arc<Core>)) -> Resul
     let handle = start(name, &counters, move || {
         let _ending = ending;
         SERVES.set((Arc::as_ptr(&core) as usize, role));
+        // mapple: the submit and completion threads are on the path of every frame of a render server, whose own
+        // threads run at fixed priority 54; at the default 31 they queued behind ordinary work and took the slow
+        // cores (devonn: ~4.7 ms between a commit and its submission). User-interactive QoS is 47.
+        #[cfg(target_vendor = "apple")]
+        if matches!(role, Role::Submit | Role::Complete) {
+            // SAFETY: sets the calling thread's own QoS; no pointers.
+            unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0) };
+        }
         body(core);
     })
     .map_err(Error::Thread)?;
@@ -1413,6 +1481,13 @@ unsafe fn description(
         unsafe { DeviceDescription::query(instance, raw, ApiVersion::from_packed(floor::VERSION)) };
     described
         .and_then(|description| description.with_enabled(&floor::shader_enables(capabilities)))
+        .map(|mut description| {
+            // mapple (P6): a device below Vulkan 1.2 takes SPIR-V 1.4 (VK_KHR_spirv_1_4)
+            if capabilities.fallbacks.spirv_1_4 {
+                description.spirv_version = metal2vulkan::device::SpirvVersion::V1_4;
+            }
+            description
+        })
         .map_err(Error::translation)
 }
 
@@ -1431,6 +1506,23 @@ unsafe fn consumer_features(
     let mut enabled = capabilities.features;
     if asked.is_empty() {
         return (enabled, Vec::new());
+    }
+    if capabilities.fallbacks.promoted_commands {
+        // mapple: a Vulkan 1.1 device answers through its extensions' structures
+        let listed: Vec<std::ffi::CString> = capabilities.extensions.iter().map(|e| (*e).to_owned()).collect();
+        let mut reported = floor::Features::default();
+        let mut props12 = vk::PhysicalDeviceVulkan12Properties::default();
+        // SAFETY: the caller's contract.
+        unsafe { crate::pvr_floor::query_promoted(instance, raw, &listed, &mut reported, &mut props12) };
+        let mut granted = Vec::new();
+        for &feature in asked {
+            let field = floor::consumer_feature(feature).field;
+            if *field(&mut reported) == vk::TRUE && !granted.contains(&feature) {
+                *field(&mut enabled) = vk::TRUE;
+                granted.push(feature);
+            }
+        }
+        return (enabled, granted);
     }
     let mut vulkan11 = vk::PhysicalDeviceVulkan11Features::<'static>::default();
     let mut vulkan12 = vk::PhysicalDeviceVulkan12Features::<'static>::default();
@@ -1475,14 +1567,24 @@ unsafe fn objects(
     capabilities: &floor::Capabilities,
     counters: &Counters,
     window: u32,
-) -> Result<(floor::MemoryTypes, Done, Arrays, vk::PipelineLayout), Error> {
+    limits: vk::PhysicalDeviceLimits,
+) -> Result<((floor::MemoryTypes, u64), Done, Arrays, vk::PipelineLayout), Error> {
     // SAFETY: the caller's contract.
-    let memory_types =
-        unsafe { floor::memory_types(device, capabilities) }.map_err(Error::BelowFloor)?;
+    let memory_types = unsafe { floor::memory_types(device, capabilities) }?;
     // SAFETY: the device is live.
     let made = unsafe { Done::new(device) }.and_then(|mut done| {
         // SAFETY: the device is live, with the floor's features.
-        let arrays = match unsafe { Arrays::new(device, counters, capabilities.attachment_reads) } {
+        let arrays = match unsafe {
+            Arrays::new(
+                device,
+                counters,
+                capabilities.attachment_reads,
+                limits
+                    .max_per_stage_descriptor_input_attachments
+                    .min(limits.max_descriptor_set_input_attachments)
+                    .min(8),
+            )
+        } {
             Ok(arrays) => arrays,
             Err(error) => {
                 // SAFETY: the completion objects are unused.
@@ -1604,17 +1706,13 @@ impl Core {
         &self,
         format: vk::Format,
     ) -> (vk::FormatFeatureFlags2, vk::FormatFeatureFlags2) {
-        let mut three = vk::FormatProperties3::default();
-        let mut properties = vk::FormatProperties2::default().push_next(&mut three);
-        // SAFETY: the physical device is the instance's, which is Vulkan 1.3.
+        // SAFETY: the physical device belongs to the instance, and the description's query
+        // established whether the version or extension exposes FormatProperties3.
         unsafe {
-            (self.instance.vk()).get_physical_device_format_properties2(
-                self.physical,
-                format,
-                &mut properties,
+            queried_format_features(
+                self.instance.vk(), self.physical, format, self.format_feature_flags2,
             )
-        };
-        (three.linear_tiling_features, three.optimal_tiling_features)
+        }
     }
 
     pub(crate) fn memory_type(&self, class: MemoryClass) -> u32 {
@@ -1738,6 +1836,8 @@ impl Drop for Core {
         // it every command buffer and upload, each of which held what it used. The teardown ran
         // the consumer's unmap hook, so freeing runs none.
         self.recorders.destroy_all(&self.device);
+        self.render_passes.clear();
+        self.input_pools.clear(&self.counters, &self.reaper);
         // The reaper has ended; what it was given since is freed here (a texture's place among
         // it, which may give a texture block back to the pool), and then the pools of the queues
         // still alive.
@@ -1783,5 +1883,36 @@ impl Drop for Core {
         for _ in 0..ring_blocks + usize::from(zero_source) {
             self.counters.fall(Gauge::Blocks);
         }
+    }
+}
+
+/// The format features the physical device actually reports, retaining the high bits only where
+/// Vulkan 1.3 or `VK_KHR_format_feature_flags2` defines them.
+///
+/// # Safety
+///
+/// `physical` belongs to `instance`; `flags2` states whether that physical device exposes
+/// `VkFormatProperties3`. The instance supports Vulkan 1.1's format-properties query.
+pub(crate) unsafe fn queried_format_features(
+    instance: &ash::Instance,
+    physical: vk::PhysicalDevice,
+    format: vk::Format,
+    flags2: bool,
+) -> (vk::FormatFeatureFlags2, vk::FormatFeatureFlags2) {
+    let mut three = vk::FormatProperties3::default();
+    let mut properties = vk::FormatProperties2::default();
+    if flags2 {
+        properties = properties.push_next(&mut three);
+    }
+    // SAFETY: the caller's contract; an unsupported property structure is never chained.
+    unsafe { instance.get_physical_device_format_properties2(physical, format, &mut properties) };
+    if flags2 {
+        (three.linear_tiling_features, three.optimal_tiling_features)
+    } else {
+        let widen = |flags: vk::FormatFeatureFlags| {
+            vk::FormatFeatureFlags2::from_raw(u64::from(flags.as_raw()))
+        };
+        let p = properties.format_properties;
+        (widen(p.linear_tiling_features), widen(p.optimal_tiling_features))
     }
 }

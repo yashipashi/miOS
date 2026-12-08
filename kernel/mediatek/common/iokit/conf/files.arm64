@@ -19,10 +19,14 @@ iokit/Kernel/arm/MappleFramebuffer.cpp                            optional iokit
 iokit/Kernel/arm/MappleGIC.cpp                                    optional iokitcpp
 iokit/Kernel/arm/MTKPwrap.cpp                                   optional iokitcpp
 iokit/Kernel/arm/MTKEINT.cpp                                    optional iokitcpp
+iokit/Kernel/arm/MT6855Baseband.cpp                                optional iokitcpp
+iokit/Kernel/arm/MTKSpmi.cpp                                    optional iokitcpp
 iokit/Kernel/arm/MT6358PMIC.cpp                                    optional iokitcpp
 iokit/Kernel/arm/MTKIO.cpp                                      optional iokitcpp
 iokit/Kernel/arm/MappleGPU.cpp                                     optional iokitcpp
 iokit/Kernel/arm/MappleGPUUserClient.cpp                           optional iokitcpp
+iokit/Kernel/arm/PVRGPU.cpp                                        optional iokitcpp
+iokit/Kernel/arm/PVRKM.cpp                                         optional iokitcpp
 iokit/Kernel/arm/MapplePowerSource.cpp                                optional iokitcpp
 iokit/Kernel/arm/BQ27Z561Battery.cpp                                 optional iokitcpp
 iokit/Kernel/arm/MT6631WiFi.cpp                                    optional iokitcpp
@@ -36,8 +40,10 @@ iokit/Kernel/arm/hid/MappleHID.cpp                                optional iokit
 iokit/Kernel/arm/hid/MappleSPU.cpp                                optional iokitcpp
 iokit/Kernel/arm/hid/MTKKeypad.cpp                              optional iokitcpp
 iokit/Kernel/arm/hid/MT6358Keys.cpp                            optional iokitcpp
+iokit/Kernel/arm/hid/MT6363Keys.cpp                            optional iokitcpp
 iokit/Kernel/arm/hid/GT9896.cpp                              optional iokitcpp
 iokit/Kernel/arm/hid/ILI7807S.cpp                          optional iokitcpp
+iokit/Kernel/arm/hid/ICNL9922.cpp                          optional iokitcpp
 iokit/Kernel/arm/hid/IOHIDEvent.cpp                              optional iokitcpp
 iokit/Kernel/arm/hid/IOHIDEventServiceQueue.cpp                  optional iokitcpp
 iokit/Kernel/arm/hid/IOHIDEventServiceUserClient.cpp             optional iokitcpp

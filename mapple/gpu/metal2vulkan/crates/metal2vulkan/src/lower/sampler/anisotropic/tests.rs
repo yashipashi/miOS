@@ -319,6 +319,28 @@ fn a_runtime_slot_takes_metals_filter_where_its_word_states_anisotropy() {
     assert!(!a.facts.contains(&fact));
 }
 
+/// A GPU without sampler anisotropy still samples through ordinary runtime states
+/// under the identity domains. A binder asking for anisotropy gets a typed refusal.
+#[test]
+fn identity_runtime_sampling_without_anisotropy_keeps_the_plain_variant() {
+    let Some(bc) = assemble("runtime_identity", RUNTIME_KERNEL) else { return };
+    let mut desc = crate::pipeline::testing::description("lavapipe").expect("profile");
+    desc.features.remove(&VkFeature::SamplerAnisotropy);
+    let policy = DevicePolicy {
+        pointer_domain: crate::device::PointerDomain::Identity,
+        handle_domain: crate::device::HandleDomain::Identity,
+        ..DevicePolicy::RESIDENT_TABLES
+    };
+    let device = Device::from_queries(desc, policy).expect("identity profile");
+    let profile = device.profile();
+    let plain = ok(&bc, "k", profile);
+    assert!(plain.facts.contains(&RuntimeFact::AnisotropicSampler { slot: SLOT }));
+    assert_eq!(count(&plain, OP_IMAGE_SAMPLE_EXPLICIT_LOD), 1);
+    assert!(!plain.interface.read_keys().iter().any(|key| matches!(key, SpecKey::SamplerAnisotropy(_))));
+    let error = compile_with(&bc, "k", profile, &variant()).expect_err("anisotropic variant is not implemented");
+    assert!(matches!(error, crate::error::Error::Unsupported(ref reason) if reason.feature == crate::error::Feature::IdentityDomains));
+}
+
 /// A fragment function sampling slot 0, a texture of AIR type `tex_ty`, at its implicit level
 /// through the constexpr sampler of first state word `words`: `call` makes `%v` (a `float4`) of
 /// `%uv` (the position over 16) or `%uvw` (`%uv` and 0.5); `decl` is the intrinsic's declaration.

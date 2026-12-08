@@ -900,6 +900,14 @@ bsd_init(void)
 		}
 #endif
 		printf("cannot mount root, errno = %d\n", err);
+#if defined(ARM64_BOARD_CONFIG_MT6781)
+		/* A bring-up phone has no other root to wait for: panic, so mp_panicfb can restart it into fastboot. */
+		static int mount_tries;
+		if (++mount_tries >= 5) {
+			panic("bsd_init: cannot mount root (%s), errno %d after %d tries", rootdevice[0] ? rootdevice : "?",
+			    err, mount_tries);
+		}
+#endif
 	}
 
 	IOSecureBSDRoot(rootdevice);

@@ -1,0 +1,4 @@
+#!/bin/bash
+# pc "phone command" [wait_s] : send through linkd FIFO, print new reply text
+D=$(dirname "$0")/run; n=$(wc -c < $D/out 2>/dev/null || echo 0)
+echo "$1" > $D/fifo; w=${2:-4}; sleep $w; tail -c +$((n+1)) $D/out

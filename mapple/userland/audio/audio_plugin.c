@@ -66,6 +66,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include <os/log.h>
 
 #include "mapple_audio.h"
 
@@ -272,6 +273,8 @@ say(const char *format, ...)
 		n = sizeof(line) - 1;
 	}
 	write(2, line, (size_t)n);
+	/* mediaserverd's stderr goes nowhere on the phone: the unified log has it too */
+	os_log(OS_LOG_DEFAULT, "%{public}.*s", n, line);
 }
 
 /* The volume control's scale: a straight line of decibels over VOLUME_RANGE_DB. */

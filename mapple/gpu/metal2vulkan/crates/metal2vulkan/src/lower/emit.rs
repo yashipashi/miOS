@@ -1672,6 +1672,14 @@ pub fn emit_module(e: &Entry, plan: &Plan, m: &mut Meter) -> Result<Emitted, Err
             (_, Some(fault)) => return Err(fault.clone()),
             (r, None) => r?,
         };
+        // mapple: threadgroup memory zeroed by stores, outside every other kernel wrapper.
+        let func = match (
+            access::local::wrap_entry(&mut wrapper, &mut mb, func),
+            &wrapper.fault,
+        ) {
+            (_, Some(fault)) => return Err(fault.clone()),
+            (r, None) => r?,
+        };
         let merged = em
             .cx
             .merged
