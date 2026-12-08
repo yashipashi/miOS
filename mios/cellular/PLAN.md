@@ -928,11 +928,11 @@ Sources (reference only, GPL; our code is written from scratch):
   call on the Realme 8i (MT6781) running iOS 18.7.10 and reported native data, calls and SMS.
   This establishes a MediaTek reference for the user-visible result. The post does not describe
   the CommCenter interface or demonstrate outgoing dialing or two-way speech.
-  [Maintainer’s demonstration](https://www.reddit.com/r/hackios/comments/1y6uffi/open_mios_almost_everything_fixed_on_mediatek/).
+  [Maintainer’s demonstration](https://www.reddit.com/r/hackios/comments/1y6uffi/open_mapple_almost_everything_fixed_on_mediatek/).
   On 19 November the same maintainer described using a separate data service and planning
   an app for voice on MediaTek. The later demonstration updates the feature status, but
   does not say whether the implementation still follows that earlier design.
-  [Maintainer’s earlier technical discussion](https://www.reddit.com/r/hackios/comments/1xzmj80/release_introducing_open_mios_a_stabilityfirst/).
+  [Maintainer’s earlier technical discussion](https://www.reddit.com/r/hackios/comments/1xzmj80/release_introducing_open_mapple_a_stabilityfirst/).
   The public release list still contains only `spaced-1.0`, and the public Realme device
   configuration at `24708959` still lists cellular as missing. No Release 2 implementation
   was found in the publicly advertised kernel, device or userland branches checked on that date.
